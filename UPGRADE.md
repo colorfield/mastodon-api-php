@@ -24,6 +24,9 @@ $oAuth->config->setBearer('...');
 $api = new MastodonAPI($oAuth->config);
 
 // After
+use Colorfield\Mastodon\MastodonAPI;
+use Colorfield\Mastodon\OAuth\AccessToken;
+
 $api = new MastodonAPI('mastodon.social', new AccessToken('...'));
 ```
 
@@ -35,6 +38,7 @@ $api = new MastodonAPI('mastodon.social', new AccessToken('...'));
 | `$config->setClientName()`, `setRedirectUris()`, `setWebsite()` | `new Application($name, redirectUri: ..., website: ...)`, the name is required |
 | `$config->setScopes([...])` | `new Application(..., scopes: [...])`, granular scopes are accepted |
 | `$config->setMastodonInstance()`, `getBaseUrl()` | The domain as a string, or `new Instance($domain)` and `$instance->url` |
+| `apiVersion` of `ConfigurationVO`, that was ignored | Prefix the endpoint: `$api->get('/v2/search', ...)`. The default is still v1 |
 | `OAuthScope::read->name` | `OAuth\Scope::Read` |
 | `$config->setClientId()`, `setClientSecret()` | `new OAuth\ClientCredentials($id, $secret)` |
 | `$config->setBearer()` | `new OAuth\AccessToken($bearer)` |
