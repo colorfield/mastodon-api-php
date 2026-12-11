@@ -36,6 +36,20 @@ Each instance decides what is public: `/timelines/public` requires a user on mas
 Users sign in on their instance, then come back to your application with a code that you exchange for a token.
 [PKCE](https://datatracker.ietf.org/doc/html/rfc7636) and the `state` parameter are handled by the library.
 
+```mermaid
+sequenceDiagram
+    participant User
+    participant Application
+    participant Instance
+    Application->>Instance: registerApplication(), once per instance
+    Instance-->>Application: client credentials
+    Application->>User: createAuthorizationRequest(), redirect to its url
+    User->>Instance: authorizes the application
+    Instance-->>Application: callback with a code and the state
+    Application->>Instance: completeAuthorization()
+    Instance-->>Application: access token
+```
+
 ### 1. Register your application
 
 ```php
@@ -84,6 +98,14 @@ header('Location: ' . $request->url);
 ```
 
 ![Authorize your application](documentation/images/mastodon-authorize.png?raw=true "Authorize your application")
+
+The second argument accepts the other parameters of the
+[authorization page](https://docs.joinmastodon.org/methods/oauth/#authorize). For example, to propose to create an
+account instead of signing in, since Mastodon 5.0:
+
+```php
+$request = $oAuth->createAuthorizationRequest($credentials, ['prompt' => 'create']);
+```
 
 ### 3. Get the token in the callback
 
