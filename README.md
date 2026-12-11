@@ -213,9 +213,11 @@ foreach ($api->stream('/streaming/user') as $event) {
 
 The payload is an array for an entity, a string for an identifier (`delete`), or `null`.
 
-The loop ends when the instance closes the connection, for example when it restarts. A lost connection throws a
-`TransportException`, at most one minute after the last sign of life of the instance. Reconnect in both cases, after a
-pause. Events sent in the meantime are lost: read the timeline to catch up.
+The loop ends when the instance closes the connection. It happens when the instance restarts, but also on a schedule:
+some instances close every connection after a few seconds, like mastodon.social after 15 seconds. Reconnect at once
+when the loop ends. A lost connection throws a `TransportException`, at most one minute after the last sign of life of
+the instance: reconnect after a longer pause. Events sent between two connections are lost: read the timeline to catch
+up.
 
 ```php
 while (true) {
@@ -223,9 +225,10 @@ while (true) {
         foreach ($api->stream('/streaming/user') as $event) {
             // ...
         }
+        sleep(1); // Closed by the instance.
     } catch (TransportException) {
+        sleep(10); // Lost.
     }
-    sleep(10);
 }
 ```
 
