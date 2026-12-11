@@ -74,6 +74,14 @@ _Avoid_: Offset, page number, link
 The number of requests that an instance accepts from an application in a period of time.
 _Avoid_: Quota, throttle
 
+**Stream**:
+A connection that stays open, over which an instance sends events.
+_Avoid_: Feed, subscription, socket
+
+**Event**:
+Something that happened on an instance, with a name and usually a payload.
+_Avoid_: Message, notification
+
 ### Writing
 
 **File**:

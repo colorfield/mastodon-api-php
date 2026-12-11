@@ -27,7 +27,10 @@ final class MockServer
     ) {
     }
 
-    public static function start(): self
+    /**
+     * @param self|null $streaming Host that streams the events of this instance. Both share the same state.
+     */
+    public static function start(?self $streaming = null): self
     {
         $directory = sys_get_temp_dir() . '/mastodon-mock-' . bin2hex(random_bytes(8));
         mkdir($directory, 0700);
@@ -39,7 +42,10 @@ final class MockServer
             [['file', '/dev/null', 'r'], $log, $log],
             $pipes,
             null,
-            ['MOCK_SERVER_STATE' => $directory . '/state.json'] + getenv(),
+            [
+                'MOCK_SERVER_STATE' => ($streaming->directory ?? $directory) . '/state.json',
+                'MOCK_SERVER_STREAMING' => $streaming->url ?? '',
+            ] + getenv(),
         );
         if ($process === false) {
             throw new RuntimeException('The mock server could not be started.');

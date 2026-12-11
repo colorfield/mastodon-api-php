@@ -11,6 +11,7 @@ use GuzzleHttp\Middleware;
 use GuzzleHttp\Psr7\Response;
 use LogicException;
 use Psr\Http\Message\RequestInterface;
+use Psr\Http\Message\StreamInterface;
 use Throwable;
 
 /**
@@ -60,6 +61,13 @@ final class FakeMastodon
         return $this;
     }
 
+    public function willReturnEvents(string|StreamInterface $body): self
+    {
+        $this->handler->append(new Response(200, ['Content-Type' => 'text/event-stream'], $body));
+
+        return $this;
+    }
+
     public function willThrow(Throwable $exception): self
     {
         $this->handler->append($exception);
@@ -70,6 +78,14 @@ final class FakeMastodon
     public function requestCount(): int
     {
         return count($this->requests);
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function requestedUrls(): array
+    {
+        return array_map(static fn (RequestInterface $request): string => (string) $request->getUri(), $this->requests);
     }
 
     public function lastRequest(): RequestInterface
