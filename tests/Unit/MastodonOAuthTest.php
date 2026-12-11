@@ -6,9 +6,13 @@ namespace Colorfield\Mastodon\Tests\Unit;
 
 use Colorfield\Mastodon\Configuration;
 use Colorfield\Mastodon\Exception\ApiException;
+use Colorfield\Mastodon\Exception\AuthorizationDeniedException;
+use Colorfield\Mastodon\Exception\InvalidCallbackException;
+use Colorfield\Mastodon\Exception\MastodonException;
 use Colorfield\Mastodon\Exception\UnexpectedResponseException;
 use Colorfield\Mastodon\MastodonOAuth;
 use Colorfield\Mastodon\OAuth\AccessToken;
+use Colorfield\Mastodon\OAuth\AuthorizationRequest;
 use Colorfield\Mastodon\OAuth\ClientCredentials;
 use Colorfield\Mastodon\Tests\Support\FakeMastodon;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -135,11 +139,15 @@ final class MastodonOAuthTest extends TestCase
         self::assertNotSame('predictable', $request->state);
     }
 
-    public function testFetchAccessTokenExchangesTheCode(): void
+    public function testCompleteAuthorizationExchangesTheCode(): void
     {
         $this->mastodon->willReturnJson(self::TOKEN_RESPONSE);
 
-        $token = $this->oAuth()->fetchAccessToken($this->credentials, 'the-code', 'the-verifier');
+        $token = $this->oAuth()->completeAuthorization(
+            $this->credentials,
+            $this->pendingRequest(),
+            ['code' => 'the-code', 'state' => 'the-state'],
+        );
 
         self::assertSame('user-token', $token->value);
         self::assertSame(['read:accounts', 'push'], $token->scopes);
@@ -157,7 +165,120 @@ final class MastodonOAuthTest extends TestCase
         );
     }
 
-    public function testFetchAccessTokenExposesARefusal(): void
+    /**
+     * @param array<mixed> $callbackParams
+     */
+    #[DataProvider('callbacksWithoutTheExpectedState')]
+    public function testCompleteAuthorizationRejectsAnUnexpectedState(array $callbackParams): void
+    {
+        try {
+            $this->oAuth()->completeAuthorization($this->credentials, $this->pendingRequest(), $callbackParams);
+            self::fail('An InvalidCallbackException was expected.');
+        } catch (InvalidCallbackException $e) {
+            self::assertInstanceOf(MastodonException::class, $e);
+            self::assertSame(0, $this->mastodon->requestCount());
+        }
+    }
+
+    /**
+     * @return iterable<string, array{array<mixed>}>
+     */
+    public static function callbacksWithoutTheExpectedState(): iterable
+    {
+        yield 'another state' => [['code' => 'the-code', 'state' => 'forged']];
+        yield 'no state' => [['code' => 'the-code']];
+        yield 'empty state' => [['code' => 'the-code', 'state' => '']];
+        yield 'state as a list' => [['code' => 'the-code', 'state' => ['the-state']]];
+        yield 'refusal with another state' => [['error' => 'access_denied', 'state' => 'forged']];
+        yield 'refusal without state' => [['error' => 'access_denied']];
+    }
+
+    public function testCompleteAuthorizationReportsARefusalByTheUser(): void
+    {
+        try {
+            $this->oAuth()->completeAuthorization($this->credentials, $this->pendingRequest(), [
+                'error' => 'access_denied',
+                'error_description' => 'The resource owner or authorization server denied the request.',
+                'state' => 'the-state',
+            ]);
+            self::fail('An AuthorizationDeniedException was expected.');
+        } catch (AuthorizationDeniedException $e) {
+            self::assertInstanceOf(MastodonException::class, $e);
+            self::assertSame('access_denied', $e->error);
+            self::assertSame('The resource owner or authorization server denied the request.', $e->description);
+            self::assertSame(0, $this->mastodon->requestCount());
+        }
+    }
+
+    /**
+     * @param array<mixed> $callbackParams
+     */
+    #[DataProvider('callbacksWithoutAUsableCode')]
+    public function testCompleteAuthorizationRejectsAnUnusableCallback(array $callbackParams): void
+    {
+        try {
+            $this->oAuth()->completeAuthorization($this->credentials, $this->pendingRequest(), $callbackParams);
+            self::fail('An InvalidCallbackException was expected.');
+        } catch (InvalidCallbackException) {
+            self::assertSame(0, $this->mastodon->requestCount());
+        }
+    }
+
+    /**
+     * @return iterable<string, array{array<mixed>}>
+     */
+    public static function callbacksWithoutAUsableCode(): iterable
+    {
+        yield 'no code' => [['state' => 'the-state']];
+        yield 'empty code' => [['code' => '', 'state' => 'the-state']];
+        yield 'code as a list' => [['code' => ['the-code'], 'state' => 'the-state']];
+        yield 'error as a list' => [['error' => ['access_denied'], 'code' => 'the-code', 'state' => 'the-state']];
+    }
+
+    /**
+     * @param array<mixed> $callbackParams
+     */
+    #[DataProvider('codesCopiedByTheUser')]
+    public function testCompleteAuthorizationOutOfBandNeedsOnlyTheCode(array $callbackParams): void
+    {
+        $this->mastodon->willReturnJson(self::TOKEN_RESPONSE);
+        $oAuth = new MastodonOAuth(new Configuration('MyApp', 'mastodon.social'), $this->mastodon->client);
+
+        $token = $oAuth->completeAuthorization($this->credentials, $this->pendingRequest(), $callbackParams);
+
+        self::assertSame('user-token', $token->value);
+        self::assertSame(
+            [
+                'grant_type' => 'authorization_code',
+                'client_id' => 'client-id',
+                'client_secret' => 'client-secret',
+                'redirect_uri' => 'urn:ietf:wg:oauth:2.0:oob',
+                'code' => 'the-code',
+                'code_verifier' => 'the-verifier',
+            ],
+            $this->mastodon->lastJsonBody(),
+        );
+    }
+
+    /**
+     * @return iterable<string, array{array<mixed>}>
+     */
+    public static function codesCopiedByTheUser(): iterable
+    {
+        yield 'only the code' => [['code' => 'the-code']];
+        yield 'other parameters are ignored' => [['code' => 'the-code', 'state' => 'other', 'error' => 'ignored']];
+    }
+
+    public function testCompleteAuthorizationOutOfBandStillNeedsACode(): void
+    {
+        $oAuth = new MastodonOAuth(new Configuration('MyApp', 'mastodon.social'), $this->mastodon->client);
+
+        $this->expectException(InvalidCallbackException::class);
+
+        $oAuth->completeAuthorization($this->credentials, $this->pendingRequest(), ['code' => ' ']);
+    }
+
+    public function testCompleteAuthorizationExposesARefusalOfTheCode(): void
     {
         $this->mastodon->willReturnJson(
             ['error' => 'invalid_grant', 'error_description' => 'The provided authorization grant is invalid'],
@@ -165,7 +286,11 @@ final class MastodonOAuthTest extends TestCase
         );
 
         try {
-            $this->oAuth()->fetchAccessToken($this->credentials, 'expired', 'the-verifier');
+            $this->oAuth()->completeAuthorization(
+                $this->credentials,
+                $this->pendingRequest(),
+                ['code' => 'expired', 'state' => 'the-state'],
+            );
             self::fail('An ApiException was expected.');
         } catch (ApiException $e) {
             self::assertSame(400, $e->statusCode);
@@ -178,13 +303,17 @@ final class MastodonOAuthTest extends TestCase
      * @param array<string, mixed> $response
      */
     #[DataProvider('responsesWithoutToken')]
-    public function testFetchAccessTokenReportsAMissingToken(array $response): void
+    public function testCompleteAuthorizationReportsAMissingToken(array $response): void
     {
         $this->mastodon->willReturnJson($response);
 
         $this->expectException(UnexpectedResponseException::class);
 
-        $this->oAuth()->fetchAccessToken($this->credentials, 'the-code', 'the-verifier');
+        $this->oAuth()->completeAuthorization(
+            $this->credentials,
+            $this->pendingRequest(),
+            ['code' => 'the-code', 'state' => 'the-state'],
+        );
     }
 
     /**
@@ -241,6 +370,11 @@ final class MastodonOAuthTest extends TestCase
             ),
             $this->mastodon->client,
         );
+    }
+
+    private function pendingRequest(): AuthorizationRequest
+    {
+        return new AuthorizationRequest('https://mastodon.social/oauth/authorize', 'the-state', 'the-verifier');
     }
 
     /**

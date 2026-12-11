@@ -42,10 +42,7 @@ final class OAuthFlowTest extends TestCase
 
         $credentials = $oAuth->registerApplication();
         $request = $oAuth->createAuthorizationRequest($credentials);
-        $callback = $this->approve($request);
-        self::assertTrue($request->matchesState($callback['state']));
-
-        $token = $oAuth->fetchAccessToken($credentials, $callback['code'], $request->codeVerifier);
+        $token = $oAuth->completeAuthorization($credentials, $request, $this->approve($request));
         self::assertSame(['read:accounts', 'write'], $token->scopes);
 
         $api = new MastodonAPI($config, $token);
@@ -65,7 +62,7 @@ final class OAuthFlowTest extends TestCase
 
         self::assertSame(
             ['read', 'write'],
-            $oAuth->fetchAccessToken($credentials, $code, $request->codeVerifier)->scopes,
+            $oAuth->completeAuthorization($credentials, $request, ['code' => $code])->scopes,
         );
     }
 
@@ -73,10 +70,14 @@ final class OAuthFlowTest extends TestCase
     {
         $oAuth = new MastodonOAuth($this->config());
         $credentials = $oAuth->registerApplication();
-        $code = $this->approve($oAuth->createAuthorizationRequest($credentials))['code'];
-        $otherVerifier = $oAuth->createAuthorizationRequest($credentials)->codeVerifier;
+        $request = $oAuth->createAuthorizationRequest($credentials);
+        $callback = $this->approve($request);
+        $withAnotherVerifier = new AuthorizationRequest($request->url, $request->state, 'another-verifier');
 
-        $this->assertApiError(400, static fn () => $oAuth->fetchAccessToken($credentials, $code, $otherVerifier));
+        $this->assertApiError(
+            400,
+            static fn () => $oAuth->completeAuthorization($credentials, $withAnotherVerifier, $callback),
+        );
     }
 
     public function testCodeCanOnlyBeUsedOnce(): void
@@ -84,12 +85,12 @@ final class OAuthFlowTest extends TestCase
         $oAuth = new MastodonOAuth($this->config());
         $credentials = $oAuth->registerApplication();
         $request = $oAuth->createAuthorizationRequest($credentials);
-        $code = $this->approve($request)['code'];
-        $oAuth->fetchAccessToken($credentials, $code, $request->codeVerifier);
+        $callback = $this->approve($request);
+        $oAuth->completeAuthorization($credentials, $request, $callback);
 
         $this->assertApiError(
             400,
-            static fn () => $oAuth->fetchAccessToken($credentials, $code, $request->codeVerifier),
+            static fn () => $oAuth->completeAuthorization($credentials, $request, $callback),
         );
     }
 
@@ -158,23 +159,21 @@ final class OAuthFlowTest extends TestCase
         $credentials = $oAuth->registerApplication();
         $request = $oAuth->createAuthorizationRequest($credentials);
 
-        return $oAuth->fetchAccessToken($credentials, $this->approve($request)['code'], $request->codeVerifier);
+        return $oAuth->completeAuthorization($credentials, $request, $this->approve($request));
     }
 
     /**
-     * Plays the role of the browser: opens the URL and reads the redirection.
+     * Plays the role of the browser: opens the URL and follows the redirection to the callback.
      *
-     * @return array{code: string, state: string}
+     * @return array<mixed> Query string of the callback.
      */
     private function approve(AuthorizationRequest $request): array
     {
         $location = (new Client())->get($request->url, ['allow_redirects' => false])->getHeaderLine('Location');
         self::assertStringStartsWith(self::CALLBACK . '?', $location);
         parse_str((string) parse_url($location, PHP_URL_QUERY), $query);
-        self::assertIsString($query['code'] ?? null);
-        self::assertIsString($query['state'] ?? null);
 
-        return ['code' => $query['code'], 'state' => $query['state']];
+        return $query;
     }
 
     private function assertApiError(int $status, callable $call): void

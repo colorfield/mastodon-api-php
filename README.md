@@ -83,19 +83,19 @@ header('Location: ' . $request->url);
 $request = $_SESSION['mastodon'];
 unset($_SESSION['mastodon']);
 
-if (!$request->matchesState($_GET['state'] ?? null)) {
-    throw new RuntimeException('Invalid state.');
-}
-
-$token = $oAuth->fetchAccessToken($credentials, $_GET['code'], $request->codeVerifier);
+$token = $oAuth->completeAuthorization($credentials, $request, $_GET);
 ```
+
+Pass the query string of the callback as is. The library checks the `state`, then exchanges the code. It throws an
+`AuthorizationDeniedException` if the user refused, and an `InvalidCallbackException` if the callback cannot be
+trusted, see [Errors](#errors).
 
 Store `$token->value` as a secret: it does not expire.
 
 ### Without a callback
 
 Command line tools can omit `redirectUri`. Mastodon then displays the code, that the user copies in your application.
-Keep the `$request` to exchange it: `$oAuth->fetchAccessToken($credentials, $code, $request->codeVerifier)`.
+Keep the `$request` to exchange it: `$oAuth->completeAuthorization($credentials, $request, ['code' => $code])`.
 
 ![Authorization code](documentation/images/mastodon-authorization-code.png?raw=true "Authorization code")
 
@@ -144,6 +144,8 @@ All exceptions implement `Colorfield\Mastodon\Exception\MastodonException`.
 | `ApiException` | Mastodon answered with an error, see `$e->statusCode` and `$e->payload` |
 | `TransportException` | No response: DNS, TLS, timeout, ... |
 | `UnexpectedResponseException` | The response is a success, but cannot be used |
+| `AuthorizationDeniedException` | The user refused to authorize the application, see `$e->error` |
+| `InvalidCallbackException` | The OAuth callback has no code or not the expected `state`: start a new authorization |
 
 Invalid arguments, like a malformed instance or scope, throw an `InvalidArgumentException`.
 

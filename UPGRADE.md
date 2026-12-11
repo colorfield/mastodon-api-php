@@ -41,7 +41,7 @@ $api = new MastodonAPI($config, new AccessToken('...'));
 | `new MastodonOAuth($name, $instance)` | `new MastodonOAuth($config)` |
 | `$oAuth->registerApplication()` | Returns the `ClientCredentials`, and is never called implicitly |
 | `$oAuth->getAuthorizationUrl()` | `$oAuth->createAuthorizationRequest($credentials)->url` |
-| `$config->setAuthorizationCode()`, `$oAuth->getAccessToken()` | `$oAuth->fetchAccessToken($credentials, $code, $codeVerifier)` |
+| `$config->setAuthorizationCode()`, `$oAuth->getAccessToken()` | `$oAuth->completeAuthorization($credentials, $request, $_GET)`, that also checks the `state` |
 | `$oAuth->authenticateUser($email, $password)` | Removed, use the [authorization code flow](README.md#authenticate-with-oauth) |
 | `new MastodonAPI($config, $client)` | `new MastodonAPI($config, $token, $client)` |
 | `$api->getPublicData($endpoint)`, `$api->get($endpoint, [], false)` | `(new MastodonAPI($config))->get($endpoint)` |

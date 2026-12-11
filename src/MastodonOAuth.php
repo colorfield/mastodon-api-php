@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Colorfield\Mastodon;
 
+use Colorfield\Mastodon\Exception\AuthorizationDeniedException;
+use Colorfield\Mastodon\Exception\InvalidCallbackException;
 use Colorfield\Mastodon\Exception\MastodonException;
 use Colorfield\Mastodon\Exception\UnexpectedResponseException;
 use Colorfield\Mastodon\Http\HttpClient;
@@ -89,23 +91,46 @@ final readonly class MastodonOAuth
     }
 
     /**
-     * Exchanges the authorization code for the token of the user.
+     * Ends the authorization: checks what the instance sent back, then gets the token of the user.
      *
-     * @param string $code The 'code' received in the callback, or copied by the user.
-     * @param string $codeVerifier The one of the AuthorizationRequest.
+     * @param AuthorizationRequest $request The one created before sending the user to the instance.
+     * @param array<mixed> $callbackParams Query string of the callback, like $_GET.
+     *                                    Out of band, the code copied by the user: ['code' => $code].
      *
      * @throws MastodonException
      */
-    public function fetchAccessToken(
+    public function completeAuthorization(
         ClientCredentials $credentials,
+        AuthorizationRequest $request,
         #[\SensitiveParameter]
-        string $code,
-        #[\SensitiveParameter]
-        string $codeVerifier,
+        array $callbackParams,
     ): AccessToken {
+        // Out of band, the instance only displays the code: there is nothing else to check.
+        if ($this->config->redirectUri !== Configuration::OUT_OF_BAND_URI) {
+            $state = $callbackParams['state'] ?? null;
+            if (!is_string($state) || $state === '' || !hash_equals($request->state, $state)) {
+                throw new InvalidCallbackException('The state is not the one of the authorization request.');
+            }
+
+            $error = $callbackParams['error'] ?? null;
+            if ($error !== null) {
+                if (!is_string($error) || $error === '') {
+                    throw new InvalidCallbackException('The error of the callback is not readable.');
+                }
+                $description = $callbackParams['error_description'] ?? null;
+
+                throw new AuthorizationDeniedException($error, is_string($description) ? $description : null);
+            }
+        }
+
+        $code = $callbackParams['code'] ?? null;
+        if (!is_string($code) || trim($code) === '') {
+            throw new InvalidCallbackException('The callback has no authorization code.');
+        }
+
         return $this->requestToken('authorization_code', $credentials, [
             'code' => $code,
-            'code_verifier' => $codeVerifier,
+            'code_verifier' => $request->codeVerifier,
         ]);
     }
 

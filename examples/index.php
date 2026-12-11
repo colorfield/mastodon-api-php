@@ -49,20 +49,14 @@ try {
         $redirect($request->url);
     }
 
-    // 2. The user is back: check the state, then exchange the code for a token.
-    if (isset($_GET['code'], $_SESSION['request'])) {
+    // 2. The user is back: the library checks the callback, then exchanges the code for a token.
+    if (isset($_SESSION['request']) && (isset($_GET['code']) || isset($_GET['error']))) {
         $request = $_SESSION['request'];
         unset($_SESSION['request']);
-        if (!$request->matchesState($_GET['state'] ?? null)) {
-            throw new InvalidArgumentException('The state does not match, please try again.');
-        }
         $_SESSION['token'] = (new MastodonOAuth($configure($_SESSION['instance'])))
-            ->fetchAccessToken($_SESSION['credentials'], (string) $_GET['code'], $request->codeVerifier);
+            ->completeAuthorization($_SESSION['credentials'], $request, $_GET);
         session_regenerate_id(true);
         $redirect('/');
-    }
-    if (isset($_GET['error'])) {
-        throw new InvalidArgumentException((string) ($_GET['error_description'] ?? $_GET['error']));
     }
 
     // 4. Revoke the token.
