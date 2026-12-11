@@ -1,0 +1,53 @@
+# Upgrade from 0.1 to 0.2
+
+0.2 repairs the OAuth integration with current Mastodon versions. This requires breaking changes.
+
+PHP 8.2 is now the minimum version.
+
+## Why
+
+- `authenticateUser()` relied on the `password` grant, that current instances refuse.
+- Parameters of `get()` were sent in a body that instances ignore. They are now in the query string, so
+  **parameters that had no effect, like `limit`, are now applied**.
+- `put()`, `patch()` and `delete()` were not implemented, and only the v1 endpoints were available.
+
+## Existing tokens
+
+Tokens, client ids and client secrets obtained with 0.1 are still valid, there is no need to sign in again:
+
+```php
+// Before
+$oAuth = new MastodonOAuth('MyMastodonApp', 'mastodon.social');
+$oAuth->config->setClientId('...');
+$oAuth->config->setClientSecret('...');
+$oAuth->config->setBearer('...');
+$api = new MastodonAPI($oAuth->config);
+
+// After
+$config = new Configuration('MyMastodonApp', 'mastodon.social');
+$api = new MastodonAPI($config, new AccessToken('...'));
+```
+
+## Changes
+
+| 0.1 | 0.2 |
+|---|---|
+| `ConfigurationVO` | `Configuration`, immutable: everything is defined in the constructor |
+| `new ConfigurationVO()` | The client name and the instance are required |
+| `$config->setScopes([...])` | `new Configuration(..., scopes: [...])`, granular scopes are accepted |
+| `OAuthScope::read->name` | `OAuth\Scope::Read` |
+| `$config->setClientId()`, `setClientSecret()` | `new OAuth\ClientCredentials($id, $secret)` |
+| `$config->setBearer()` | `new OAuth\AccessToken($bearer)` |
+| `new MastodonOAuth($name, $instance)` | `new MastodonOAuth($config)` |
+| `$oAuth->registerApplication()` | Returns the `ClientCredentials`, and is never called implicitly |
+| `$oAuth->getAuthorizationUrl()` | `$oAuth->createAuthorizationRequest($credentials)->url` |
+| `$config->setAuthorizationCode()`, `$oAuth->getAccessToken()` | `$oAuth->fetchAccessToken($credentials, $code, $codeVerifier)` |
+| `$oAuth->authenticateUser($email, $password)` | Removed, use the [authorization code flow](README.md#authenticate-with-oauth) |
+| `new MastodonAPI($config, $client)` | `new MastodonAPI($config, $token, $client)` |
+| `$api->getPublicData($endpoint)`, `$api->get($endpoint, [], false)` | `(new MastodonAPI($config))->get($endpoint)` |
+| `new UserVO($account)`, `$user->id` | Removed, use the array: `$account['id']` |
+| `HttpOperation` | Removed |
+| `GuzzleException`, `Exception` | `Exception\MastodonException`, see [Errors](README.md#errors) |
+| Default website `https://colorfield.dev` | No website by default |
+
+`vlucas/phpdotenv` is not installed by this library anymore. Require it in your project if you use it.
