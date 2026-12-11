@@ -5,166 +5,225 @@ PHP wrapper for the Mastodon API, that includes OAuth helpers. Guzzle based.
 This is a plain API wrapper, so it makes it more resilient to changes (new parameters, ...) from the API
 by letting the developer pass the desired endpoint and parameters.
 
+Upgrading from 0.1? The API has changed, see [UPGRADE.md](UPGRADE.md).
+
 ## Quick start
 
-Install it via Composer.
-Latest version requires PHP 8.1. For previous versions of PHP, use `v0.1.0`.
+Requires PHP 8.2.
 
 ```bash
 composer require colorfield/mastodon-api
 ```
 
-1. Get an instance from the [instance list](https://instances.social).
-2. Get endpoints from the Mastodon API documentation: [Getting started with the API](https://docs.joinmastodon.org/client/intro/) and [Guidelines and best practices](https://docs.joinmastodon.org/api/guidelines/)
+Then get endpoints from the [Mastodon API documentation](https://docs.joinmastodon.org/methods/).
 
-[Some requests](https://docs.joinmastodon.org/client/public/), like public timelines, do not require any authentication.
+### Get public data
 
-### Get public data.
-
-Initialize the API.
+Some endpoints do not require any authentication.
 
 ```php
-$name = 'MyMastodonApp';
-$instance = 'mastodon.social';
-$config = new Colorfield\Mastodon\ConfigurationVO($name, $instance);
-$this->api = new MastodonAPI($config);
+use Colorfield\Mastodon\MastodonAPI;
+
+$api = new MastodonAPI('mastodon.social');
+
+$tags = $api->get('/trends/tags', ['limit' => 5]);
 ```
 
-Request a public endpoint.
+Each instance decides what is public: `/timelines/public` requires a user on mastodon.social, for example.
+
+## Authenticate with OAuth
+
+Users sign in on their instance, then come back to your application with a code that you exchange for a token.
+[PKCE](https://datatracker.ietf.org/doc/html/rfc7636) and the `state` parameter are handled by the library.
+
+### 1. Register your application
 
 ```php
-$timeline = $this->api->getPublicData('/timelines/public');
+use Colorfield\Mastodon\Application;
+use Colorfield\Mastodon\MastodonOAuth;
+
+$application = new Application(
+    'MyMastodonApp',
+    scopes: ['read:accounts', 'write:statuses'],
+    redirectUri: 'https://example.com/callback',
+    website: 'https://example.com',
+);
+$oAuth = new MastodonOAuth('mastodon.social', $application);
+
+$credentials = $oAuth->registerApplication();
 ```
 
-which is equivalent to
+Do this once per instance. Store `$credentials->clientId` and `$credentials->clientSecret`, then reuse them:
 
 ```php
-$timeline = $this->api->get('/timelines/public', [], false);
+use Colorfield\Mastodon\OAuth\ClientCredentials;
+
+$credentials = new ClientCredentials($clientId, $clientSecret);
 ```
 
-where the 3rd parameter indicates that we don't require any authentication.
-
-### Authenticate with OAuth
-
-This is needed for endpoints that are requiring a token.
-
-To get OAuth credentials, a lightweight client is also available in [test_oauth](./test_oauth.php), 
-via a local PHP server. It provides the client id, client secret and bearer.
-See the [Development](#development) section below.
-
-#### Register your application
+The application is the same on every instance, but the credentials only work on the instance that issued them.
+If your users come from several instances, store the credentials by instance. `Instance` gives a key that is the
+same however the domain was typed:
 
 ```php
-$name = 'MyMastodonApp';
-$instance = 'mastodon.social';
-$oAuth = new Colorfield\Mastodon\MastodonOAuth($name, $instance);
+use Colorfield\Mastodon\Instance;
+
+$instance = new Instance(' Mastodon.Social '); // $instance->url is 'https://mastodon.social'
+$oAuth = new MastodonOAuth($instance, $application);
 ```
 
-The default configuration is limited to the `read` and `write` scopes.
-You can modify it via
+Scopes default to `read` and `write`. Request only what you need,
+[more about scopes](https://docs.joinmastodon.org/api/oauth-scopes/).
+
+### 2. Send the user to the instance
 
 ```php
-$oAuth->config->setScopes(['read', 'write', 'follow', 'push']);
+$request = $oAuth->createAuthorizationRequest($credentials);
+$_SESSION['mastodon'] = $request;
+header('Location: ' . $request->url);
 ```
-
-or alternatively use enum
-
-```php
-$oAuth->config->setScopes([
-    OAuthScope::read->name, 
-    OAuthScope::write->name, 
-    OAuthScope::follow->name,
-    OAuthScope::push->name
-]);
-```
-
-Note that this must be done while obtaining the token, so you cannot override this after.
-[More about scopes](https://docs.joinmastodon.org/api/oauth-scopes/).
-
-#### Get the authorization code
-
-1. Get the authorization URL `$authorizationUrl = $oAuth->getAuthorizationUrl();`
-2. Go to this URL, authorize and copy the authorization code.
-
-#### Get the bearer
-
-1. Store the authorization code in the configuration value object.
-`$oAuth->config->setAuthorizationCode(xxx);`
-
-2. Then get the access token. As a side effect, it is store in the Configuration value object.
-`$oAuth->getAccessToken();`
-
-### Use the Mastodon API
-
-#### Instantiate the Mastodon API with the configuration
-
-The OAuth credentials should be stored in the Configuration value object for later retrieval.
-
-```php
-$name = 'MyMastodonApp';
-$instance = 'mastodon.social';
-$oAuth = new Colorfield\Mastodon\MastodonOAuth($name, $instance);
-$oAuth->config->setClientId('...');
-$oAuth->config->setClientSecret('...');
-$oAuth->config->setBearer('...');
-$mastodonAPI = new Colorfield\Mastodon\MastodonAPI($oAuth->config);
-```
-
-#### User login
-
-Login with Mastodon email and password.
-
-```php
-$oAuth->authenticateUser($email, $password);
-```
-
-#### Get
-
-Get credentials (assumes by default that authentication is provided).
-
-```php
-$credentials = $mastodonAPI->get('/accounts/verify_credentials');
-```
-
-Get followers
-
-```php
-$followers = $mastodonAPI->get('/accounts/USER_ID/followers');
-```
-
-#### Post
-
-Clear notifications
-
-```php
-$clearedNotifications = $mastodonAPI->post('/notifications/clear');
-```
-
-@todo complete with delete, put, patch and stream.
-
-## Development
-
-### Manual testing tools
-
-#### OAuth
-
-An interactive demo is available.
-
-1. Clone the [GitHub repository](https://github.com/colorfield/mastodon-api-php).
-2. cd in the cloned directory
-2. Run `composer install`
-3. Run `php -S localhost:8000`
-4. In your browser, go to http://localhost:8000/test_oauth.php
-5. You will get the client_id and client_secret, click on the authorization URL link, then confirm the authorization under Mastodon and copy the authorization code.
-6. Get the bearer: click on the "Get access token" button.
-7. Authenticate with your Mastodon username (email) and password: click on "Login".
 
 ![Authorize your application](documentation/images/mastodon-authorize.png?raw=true "Authorize your application")
 
-![Authorize your application](documentation/images/mastodon-authorization-code.png?raw=true "Authorization code")
+### 3. Get the token in the callback
 
-#### Mastodon API
+```php
+$request = $_SESSION['mastodon'];
+unset($_SESSION['mastodon']);
 
-1. Make a copy of `.env.local` as `.env`
-2. Define the information obtained with OAuth and your Mastodon email and password.
-3. In your browser, go to http://localhost:8000/test_api.php
+$token = $oAuth->completeAuthorization($credentials, $request, $_GET);
+```
+
+Pass the query string of the callback as is. The library checks the `state`, then exchanges the code. It throws an
+`AuthorizationDeniedException` if the user refused, and an `InvalidCallbackException` if the callback cannot be
+trusted, see [Errors](#errors).
+
+Store `$token->value` as a secret: it does not expire.
+
+### Without a callback
+
+Command line tools can omit `redirectUri`. Mastodon then displays the code, that the user copies in your application.
+Keep the `$request` to exchange it: `$oAuth->completeAuthorization($credentials, $request, ['code' => $code])`.
+
+![Authorization code](documentation/images/mastodon-authorization-code.png?raw=true "Authorization code")
+
+### Other operations
+
+```php
+// Token of the application itself, not linked to a user.
+$appToken = $oAuth->fetchAppToken($credentials);
+
+// On logout.
+$oAuth->revokeToken($credentials, $token);
+```
+
+## Use the API
+
+```php
+use Colorfield\Mastodon\MastodonAPI;
+use Colorfield\Mastodon\OAuth\AccessToken;
+
+$api = new MastodonAPI('mastodon.social', new AccessToken($bearer));
+
+$account = $api->get('/accounts/verify_credentials');
+$followers = $api->get("/accounts/{$account['id']}/followers", ['limit' => 10]);
+
+$status = $api->post('/statuses', ['status' => 'Hello']);
+$api->put("/statuses/{$status['id']}", ['status' => 'Hello Mastodon']);
+$api->delete("/statuses/{$status['id']}");
+
+$api->patch('/accounts/update_credentials', ['display_name' => 'Alice']);
+```
+
+Responses are decoded as arrays. Endpoints use the version 1 of the API by default, prefix them for another one:
+
+```php
+$results = $api->get('/v2/search', ['q' => 'mastodon', 'type' => 'hashtags']);
+```
+
+File uploads and streaming are not supported yet.
+
+### Pagination
+
+Lists are returned page by page. `getPage()` gives the items of a page, and the parameters of the next and
+previous ones, that Mastodon sends in the `Link` header:
+
+```php
+$page = $api->getPage("/accounts/{$account['id']}/followers", ['limit' => 80]);
+
+foreach ($page->items as $follower) {
+    // ...
+}
+
+if ($page->next !== null) {
+    $page = $api->getPage("/accounts/{$account['id']}/followers", $page->next);
+}
+```
+
+`$page->next` and `$page->previous` are plain arrays: keep them in a session or in a URL of your application to
+continue later. They are `null` when there is no other page.
+
+To read everything, loop until there is no next page:
+
+```php
+$params = ['limit' => 80];
+do {
+    $page = $api->getPage("/accounts/{$account['id']}/followers", $params);
+    // Use $page->items
+    $params = $page->next;
+} while ($params !== null);
+```
+
+### Rate limits
+
+Instances limit the number of requests, by default to 300 every 5 minutes. A page tells where you stand:
+
+```php
+$page->rateLimit?->remaining; // Requests left in the current period.
+$page->rateLimit?->resetAt;   // DateTimeImmutable, end of the period.
+```
+
+When the limit is reached, the `ApiException` has the status 429 and the same `$e->rateLimit`, to know when to retry.
+It is `null` if the instance does not send this information.
+
+### Errors
+
+All exceptions implement `Colorfield\Mastodon\Exception\MastodonException`.
+
+| Exception | When |
+|---|---|
+| `ApiException` | Mastodon answered with an error, see `$e->statusCode` and `$e->payload` |
+| `TransportException` | No response: DNS, TLS, timeout, ... |
+| `UnexpectedResponseException` | The response is a success, but cannot be used |
+| `AuthorizationDeniedException` | The user refused to authorize the application, see `$e->error` |
+| `InvalidCallbackException` | The OAuth callback has no code or not the expected `state`: start a new authorization |
+
+Invalid arguments, like a malformed instance or scope, throw an `InvalidArgumentException`.
+
+### Custom HTTP client
+
+`MastodonAPI` and `MastodonOAuth` accept a Guzzle client as last argument, to define a proxy, timeouts, middlewares, ...
+
+```php
+$api = new MastodonAPI('mastodon.social', $token, new GuzzleHttp\Client(['timeout' => 5]));
+```
+
+## Development
+
+Clone the [GitHub repository](https://github.com/colorfield/mastodon-api-php), then run `composer install`.
+
+### Demo
+
+Run `php -S localhost:8000 -t examples`, then open http://localhost:8000 to sign in with your Mastodon account.
+It also gives you the values of the `.env` file for the live tests.
+
+### Tests
+
+| Command | What it does |
+|---|---|
+| `composer test` | Unit tests, and integration tests against a local mock server. No network needed. |
+| `composer test-live` | Read-only checks on a real instance. Copy `.env.example` to `.env` to choose it and define a token. |
+| `composer check` | Code style, PHPStan, Psalm and tests |
+
+The mock server ([tests/MockServer](tests/MockServer/router.php)) is a small Mastodon instance that enforces the OAuth
+rules: PKCE, single use codes, redirect URI, scopes and revocation.

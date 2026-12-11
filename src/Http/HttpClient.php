@@ -1,0 +1,168 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Colorfield\Mastodon\Http;
+
+use Colorfield\Mastodon\Exception\ApiException;
+use Colorfield\Mastodon\Exception\TransportException;
+use Colorfield\Mastodon\Exception\UnexpectedResponseException;
+use Colorfield\Mastodon\OAuth\AccessToken;
+use Colorfield\Mastodon\RateLimit;
+use DateTimeImmutable;
+use GuzzleHttp\Client;
+use GuzzleHttp\ClientInterface;
+use GuzzleHttp\Exception\GuzzleException;
+use GuzzleHttp\RequestOptions;
+use Psr\Http\Message\ResponseInterface;
+use SensitiveParameter;
+
+/**
+ * Sends requests to an instance, decodes responses and translates errors.
+ *
+ * @internal
+ */
+final readonly class HttpClient
+{
+    private ClientInterface $client;
+
+    public function __construct(
+        private string $baseUrl,
+        ?ClientInterface $client = null,
+    ) {
+        $this->client = $client ?? new Client([
+            RequestOptions::CONNECT_TIMEOUT => 10,
+            RequestOptions::TIMEOUT => 30,
+        ]);
+    }
+
+    /**
+     * @param string $path Path on the instance. Example: /api/v1/apps
+     * @param array<string, mixed> $params
+     *
+     * @return array<mixed> The decoded body.
+     *
+     * @throws ApiException|TransportException|UnexpectedResponseException
+     */
+    public function send(
+        string $method,
+        string $path,
+        #[SensitiveParameter]
+        array $params = [],
+        ?AccessToken $token = null,
+    ): array {
+        return $this->request($method, $path, $params, $token)->data;
+    }
+
+    /**
+     * Like send(), with what the instance says in the headers.
+     *
+     * @param array<string, mixed> $params
+     *
+     * @throws ApiException|TransportException|UnexpectedResponseException
+     */
+    public function request(
+        string $method,
+        string $path,
+        #[SensitiveParameter]
+        array $params = [],
+        ?AccessToken $token = null,
+    ): Response {
+        $options = [
+            RequestOptions::HTTP_ERRORS => false,
+            RequestOptions::HEADERS => ['Accept' => 'application/json'],
+        ];
+        if ($token !== null) {
+            $options[RequestOptions::HEADERS]['Authorization'] = 'Bearer ' . $token->value;
+        }
+        if ($params !== []) {
+            // A body has no defined meaning on GET and DELETE, instances ignore it.
+            if (in_array($method, ['GET', 'DELETE'], true)) {
+                $options[RequestOptions::QUERY] = self::buildQuery($params);
+            } else {
+                $options[RequestOptions::JSON] = $params;
+            }
+        }
+
+        try {
+            $response = $this->client->request($method, $this->baseUrl . $path, $options);
+        } catch (GuzzleException $e) {
+            throw new TransportException(
+                sprintf('%s %s%s failed: %s', $method, $this->baseUrl, $path, $e->getMessage()),
+                previous: $e,
+            );
+        }
+
+        $status = $response->getStatusCode();
+        $body = (string) $response->getBody();
+        $data = $body === '' ? [] : json_decode($body, true);
+
+        if ($status < 200 || $status >= 300) {
+            throw new ApiException(
+                $status,
+                is_array($data) ? $data : [],
+                $response->getReasonPhrase(),
+                self::rateLimit($response),
+            );
+        }
+        if (!is_array($data)) {
+            throw new UnexpectedResponseException(
+                sprintf('%s %s%s did not return a JSON object or array.', $method, $this->baseUrl, $path)
+            );
+        }
+
+        return new Response($data, $response->getHeaderLine('Link'), self::rateLimit($response));
+    }
+
+    private static function rateLimit(ResponseInterface $response): ?RateLimit
+    {
+        $limit = $response->getHeaderLine('X-RateLimit-Limit');
+        $remaining = $response->getHeaderLine('X-RateLimit-Remaining');
+        if (!ctype_digit($limit) || !ctype_digit($remaining)) {
+            return null;
+        }
+
+        return new RateLimit((int) $limit, (int) $remaining, self::date($response->getHeaderLine('X-RateLimit-Reset')));
+    }
+
+    /**
+     * The format of the reset is not documented: an ISO 8601 date or a Unix timestamp are read, anything else
+     * is ignored. A small number would be a delay, not a date.
+     */
+    private static function date(string $value): ?DateTimeImmutable
+    {
+        $formats = ['Y-m-d\TH:i:s.uP', 'Y-m-d\TH:i:sP'];
+        if (ctype_digit($value) && strlen($value) >= 10) {
+            $formats = ['U'];
+        }
+
+        foreach ($formats as $format) {
+            $date = DateTimeImmutable::createFromFormat('!' . $format, $value);
+            if ($date !== false && DateTimeImmutable::getLastErrors() === false) {
+                return $date;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Rails expects types[]=a&types[]=b where PHP generates types[0]=a&types[1]=b.
+     *
+     * @param array<string, mixed> $params
+     */
+    private static function buildQuery(array $params): string
+    {
+        array_walk_recursive($params, static function (mixed &$value): void {
+            if (is_bool($value)) {
+                $value = $value ? 'true' : 'false';
+            }
+        });
+
+        return (string) preg_replace(
+            '/%5B\d+%5D(?=[^&=]*=)/',
+            '%5B%5D',
+            http_build_query($params, '', '&', PHP_QUERY_RFC3986),
+        );
+    }
+}
