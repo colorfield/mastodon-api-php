@@ -37,15 +37,21 @@ final class FakeMastodon
 
     /**
      * @param array<mixed> $data
+     * @param array<string, string> $headers
      */
-    public function willReturnJson(array $data, int $status = 200): self
+    public function willReturnJson(array $data, int $status = 200, array $headers = []): self
     {
-        return $this->willReturn(json_encode($data, JSON_THROW_ON_ERROR), $status);
+        return $this->willReturn(json_encode($data, JSON_THROW_ON_ERROR), $status, $headers);
     }
 
-    public function willReturn(string $body, int $status = 200): self
+    /**
+     * @param array<string, string> $headers
+     */
+    public function willReturn(string $body, int $status = 200, array $headers = []): self
     {
-        $this->handler->append(new Response($status, ['Content-Type' => 'application/json; charset=utf-8'], $body));
+        $this->handler->append(
+            new Response($status, ['Content-Type' => 'application/json; charset=utf-8'] + $headers, $body)
+        );
 
         return $this;
     }

@@ -55,3 +55,21 @@ _Avoid_: Grant
 **Access token**:
 The secret that lets the application act on an instance, either for a user or for the application itself.
 _Avoid_: Bearer, key
+
+### Reading
+
+**Endpoint**:
+One method of the Mastodon API, named as in its documentation without the `/api` prefix.
+_Avoid_: Route, path, URL
+
+**Page**:
+One part of the results of an endpoint that returns a list.
+_Avoid_: Batch, chunk, result set
+
+**Cursor**:
+What designates the page that follows or precedes a page. It is not an identifier of the items.
+_Avoid_: Offset, page number, link
+
+**Rate limit**:
+The number of requests that an instance accepts from an application in a period of time.
+_Avoid_: Quota, throttle

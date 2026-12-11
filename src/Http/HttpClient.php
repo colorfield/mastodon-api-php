@@ -8,10 +8,13 @@ use Colorfield\Mastodon\Exception\ApiException;
 use Colorfield\Mastodon\Exception\TransportException;
 use Colorfield\Mastodon\Exception\UnexpectedResponseException;
 use Colorfield\Mastodon\OAuth\AccessToken;
+use Colorfield\Mastodon\RateLimit;
+use DateTimeImmutable;
 use GuzzleHttp\Client;
 use GuzzleHttp\ClientInterface;
 use GuzzleHttp\Exception\GuzzleException;
 use GuzzleHttp\RequestOptions;
+use Psr\Http\Message\ResponseInterface;
 use SensitiveParameter;
 
 /**
@@ -37,7 +40,7 @@ final readonly class HttpClient
      * @param string $path Path on the instance. Example: /api/v1/apps
      * @param array<string, mixed> $params
      *
-     * @return array<mixed>
+     * @return array<mixed> The decoded body.
      *
      * @throws ApiException|TransportException|UnexpectedResponseException
      */
@@ -48,6 +51,23 @@ final readonly class HttpClient
         array $params = [],
         ?AccessToken $token = null,
     ): array {
+        return $this->request($method, $path, $params, $token)->data;
+    }
+
+    /**
+     * Like send(), with what the instance says in the headers.
+     *
+     * @param array<string, mixed> $params
+     *
+     * @throws ApiException|TransportException|UnexpectedResponseException
+     */
+    public function request(
+        string $method,
+        string $path,
+        #[SensitiveParameter]
+        array $params = [],
+        ?AccessToken $token = null,
+    ): Response {
         $options = [
             RequestOptions::HTTP_ERRORS => false,
             RequestOptions::HEADERS => ['Accept' => 'application/json'],
@@ -78,7 +98,12 @@ final readonly class HttpClient
         $data = $body === '' ? [] : json_decode($body, true);
 
         if ($status < 200 || $status >= 300) {
-            throw new ApiException($status, is_array($data) ? $data : [], $response->getReasonPhrase());
+            throw new ApiException(
+                $status,
+                is_array($data) ? $data : [],
+                $response->getReasonPhrase(),
+                self::rateLimit($response),
+            );
         }
         if (!is_array($data)) {
             throw new UnexpectedResponseException(
@@ -86,7 +111,39 @@ final readonly class HttpClient
             );
         }
 
-        return $data;
+        return new Response($data, $response->getHeaderLine('Link'), self::rateLimit($response));
+    }
+
+    private static function rateLimit(ResponseInterface $response): ?RateLimit
+    {
+        $limit = $response->getHeaderLine('X-RateLimit-Limit');
+        $remaining = $response->getHeaderLine('X-RateLimit-Remaining');
+        if (!ctype_digit($limit) || !ctype_digit($remaining)) {
+            return null;
+        }
+
+        return new RateLimit((int) $limit, (int) $remaining, self::date($response->getHeaderLine('X-RateLimit-Reset')));
+    }
+
+    /**
+     * The format of the reset is not documented: an ISO 8601 date or a Unix timestamp are read, anything else
+     * is ignored. A small number would be a delay, not a date.
+     */
+    private static function date(string $value): ?DateTimeImmutable
+    {
+        $formats = ['Y-m-d\TH:i:s.uP', 'Y-m-d\TH:i:sP'];
+        if (ctype_digit($value) && strlen($value) >= 10) {
+            $formats = ['U'];
+        }
+
+        foreach ($formats as $format) {
+            $date = DateTimeImmutable::createFromFormat('!' . $format, $value);
+            if ($date !== false && DateTimeImmutable::getLastErrors() === false) {
+                return $date;
+            }
+        }
+
+        return null;
     }
 
     /**

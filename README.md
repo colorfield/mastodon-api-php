@@ -143,6 +143,49 @@ $results = $api->get('/v2/search', ['q' => 'mastodon', 'type' => 'hashtags']);
 
 File uploads and streaming are not supported yet.
 
+### Pagination
+
+Lists are returned page by page. `getPage()` gives the items of a page, and the parameters of the next and
+previous ones, that Mastodon sends in the `Link` header:
+
+```php
+$page = $api->getPage("/accounts/{$account['id']}/followers", ['limit' => 80]);
+
+foreach ($page->items as $follower) {
+    // ...
+}
+
+if ($page->next !== null) {
+    $page = $api->getPage("/accounts/{$account['id']}/followers", $page->next);
+}
+```
+
+`$page->next` and `$page->previous` are plain arrays: keep them in a session or in a URL of your application to
+continue later. They are `null` when there is no other page.
+
+To read everything, loop until there is no next page:
+
+```php
+$params = ['limit' => 80];
+do {
+    $page = $api->getPage("/accounts/{$account['id']}/followers", $params);
+    // Use $page->items
+    $params = $page->next;
+} while ($params !== null);
+```
+
+### Rate limits
+
+Instances limit the number of requests, by default to 300 every 5 minutes. A page tells where you stand:
+
+```php
+$page->rateLimit?->remaining; // Requests left in the current period.
+$page->rateLimit?->resetAt;   // DateTimeImmutable, end of the period.
+```
+
+When the limit is reached, the `ApiException` has the status 429 and the same `$e->rateLimit`, to know when to retry.
+It is `null` if the instance does not send this information.
+
 ### Errors
 
 All exceptions implement `Colorfield\Mastodon\Exception\MastodonException`.
