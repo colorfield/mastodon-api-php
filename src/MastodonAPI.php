@@ -8,6 +8,7 @@ use Colorfield\Mastodon\Exception\MastodonException;
 use Colorfield\Mastodon\Http\HttpClient;
 use Colorfield\Mastodon\OAuth\AccessToken;
 use GuzzleHttp\ClientInterface;
+use InvalidArgumentException;
 
 /**
  * Mastodon REST API client.
@@ -23,15 +24,18 @@ final readonly class MastodonAPI
     private HttpClient $http;
 
     /**
+     * @param Instance|string $instance Domain or URL of the instance. Example: mastodon.social
      * @param AccessToken|null $token Without it, only public endpoints are available.
      * @param ClientInterface|null $client Guzzle client, to customize timeouts, proxy, middlewares, ...
+     *
+     * @throws InvalidArgumentException If the instance is not valid.
      */
     public function __construct(
-        Configuration $config,
+        Instance|string $instance,
         private ?AccessToken $token = null,
         ?ClientInterface $client = null,
     ) {
-        $this->http = new HttpClient($config->baseUrl, $client);
+        $this->http = new HttpClient(Instance::from($instance)->url, $client);
     }
 
     /**

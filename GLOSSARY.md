@@ -4,6 +4,26 @@ A PHP library that lets an application talk to a Mastodon instance on behalf of 
 
 ## Language
 
+### Actors
+
+**Instance**:
+A Mastodon server, identified by its domain. Each user belongs to one instance.
+_Avoid_: Server, host, domain, node
+
+**Application**:
+The software that talks to Mastodon, as it presents itself to users: a name, a website, the scopes it asks for and
+where it expects callbacks. It is the same on every instance.
+_Avoid_: Client, app, configuration
+
+**Registration**:
+The act of making an application known to one instance. It produces client credentials that are only valid on
+that instance.
+_Avoid_: Setup, installation
+
+**Client credentials**:
+The identifier and the secret that an instance gave to an application when it was registered there.
+_Avoid_: App keys, API keys
+
 ### Authorization
 
 **Authorization request**:

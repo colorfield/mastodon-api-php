@@ -24,27 +24,27 @@ $oAuth->config->setBearer('...');
 $api = new MastodonAPI($oAuth->config);
 
 // After
-$config = new Configuration('MyMastodonApp', 'mastodon.social');
-$api = new MastodonAPI($config, new AccessToken('...'));
+$api = new MastodonAPI('mastodon.social', new AccessToken('...'));
 ```
 
 ## Changes
 
 | 0.1 | 0.2 |
 |---|---|
-| `ConfigurationVO` | `Configuration`, immutable: everything is defined in the constructor |
-| `new ConfigurationVO()` | The client name and the instance are required |
-| `$config->setScopes([...])` | `new Configuration(..., scopes: [...])`, granular scopes are accepted |
+| `ConfigurationVO` | `Application` describes your application, the instance is passed separately. Both are immutable |
+| `$config->setClientName()`, `setRedirectUris()`, `setWebsite()` | `new Application($name, redirectUri: ..., website: ...)`, the name is required |
+| `$config->setScopes([...])` | `new Application(..., scopes: [...])`, granular scopes are accepted |
+| `$config->setMastodonInstance()`, `getBaseUrl()` | The domain as a string, or `new Instance($domain)` and `$instance->url` |
 | `OAuthScope::read->name` | `OAuth\Scope::Read` |
 | `$config->setClientId()`, `setClientSecret()` | `new OAuth\ClientCredentials($id, $secret)` |
 | `$config->setBearer()` | `new OAuth\AccessToken($bearer)` |
-| `new MastodonOAuth($name, $instance)` | `new MastodonOAuth($config)` |
+| `new MastodonOAuth($name, $instance)` | `new MastodonOAuth($instance, new Application($name))` |
 | `$oAuth->registerApplication()` | Returns the `ClientCredentials`, and is never called implicitly |
 | `$oAuth->getAuthorizationUrl()` | `$oAuth->createAuthorizationRequest($credentials)->url` |
 | `$config->setAuthorizationCode()`, `$oAuth->getAccessToken()` | `$oAuth->completeAuthorization($credentials, $request, $_GET)`, that also checks the `state` |
 | `$oAuth->authenticateUser($email, $password)` | Removed, use the [authorization code flow](README.md#authenticate-with-oauth) |
-| `new MastodonAPI($config, $client)` | `new MastodonAPI($config, $token, $client)` |
-| `$api->getPublicData($endpoint)`, `$api->get($endpoint, [], false)` | `(new MastodonAPI($config))->get($endpoint)` |
+| `new MastodonAPI($config, $client)` | `new MastodonAPI($instance, $token, $client)` |
+| `$api->getPublicData($endpoint)`, `$api->get($endpoint, [], false)` | `(new MastodonAPI($instance))->get($endpoint)` |
 | `new UserVO($account)`, `$user->id` | Removed, use the array: `$account['id']` |
 | `HttpOperation` | Removed |
 | `GuzzleException`, `Exception` | `Exception\MastodonException`, see [Errors](README.md#errors) |

@@ -11,7 +11,7 @@
 
 declare(strict_types=1);
 
-use Colorfield\Mastodon\Configuration;
+use Colorfield\Mastodon\Application;
 use Colorfield\Mastodon\Exception\MastodonException;
 use Colorfield\Mastodon\MastodonAPI;
 use Colorfield\Mastodon\MastodonOAuth;
@@ -20,12 +20,8 @@ require __DIR__ . '/../vendor/autoload.php';
 
 session_start(['cookie_httponly' => true, 'cookie_samesite' => 'Lax']);
 
-$configure = static fn (string $instance): Configuration => new Configuration(
-    'MyMastodonApp',
-    $instance,
-    scopes: ['read', 'write'],
-    redirectUri: 'http://localhost:8000/',
-);
+// The application is the same on every instance.
+$application = new Application('MyMastodonApp', scopes: ['read', 'write'], redirectUri: 'http://localhost:8000/');
 $redirect = static function (string $url): never {
     header('Location: ' . $url);
     exit;
@@ -41,7 +37,7 @@ try {
     // 1. Register the application, and send the user to the instance.
     if ($action === 'login') {
         $instance = (string) ($_POST['instance'] ?? '');
-        $oAuth = new MastodonOAuth($configure($instance));
+        $oAuth = new MastodonOAuth($instance, $application);
         // A real application registers once per instance, and stores the credentials.
         $credentials = $oAuth->registerApplication();
         $request = $oAuth->createAuthorizationRequest($credentials);
@@ -53,7 +49,7 @@ try {
     if (isset($_SESSION['request']) && (isset($_GET['code']) || isset($_GET['error']))) {
         $request = $_SESSION['request'];
         unset($_SESSION['request']);
-        $_SESSION['token'] = (new MastodonOAuth($configure($_SESSION['instance'])))
+        $_SESSION['token'] = (new MastodonOAuth($_SESSION['instance'], $application))
             ->completeAuthorization($_SESSION['credentials'], $request, $_GET);
         session_regenerate_id(true);
         $redirect('/');
@@ -61,7 +57,7 @@ try {
 
     // 4. Revoke the token.
     if ($action === 'logout' && isset($_SESSION['token'])) {
-        (new MastodonOAuth($configure($_SESSION['instance'])))
+        (new MastodonOAuth($_SESSION['instance'], $application))
             ->revokeToken($_SESSION['credentials'], $_SESSION['token']);
         $_SESSION = [];
         $redirect('/');
@@ -69,7 +65,7 @@ try {
 
     // 3. Use the API.
     if (isset($_SESSION['token'])) {
-        $api = new MastodonAPI($configure($_SESSION['instance']), $_SESSION['token']);
+        $api = new MastodonAPI($_SESSION['instance'], $_SESSION['token']);
         $account = $api->get('/accounts/verify_credentials');
     }
 } catch (MastodonException | InvalidArgumentException $exception) {

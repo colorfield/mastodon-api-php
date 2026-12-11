@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Colorfield\Mastodon\Tests\Live;
 
-use Colorfield\Mastodon\Configuration;
 use Colorfield\Mastodon\MastodonAPI;
 use Colorfield\Mastodon\OAuth\AccessToken;
 use Dotenv\Dotenv;
@@ -15,17 +14,17 @@ use PHPUnit\Framework\TestCase;
  */
 final class LiveInstanceTest extends TestCase
 {
-    private Configuration $config;
+    private string $instance;
 
     protected function setUp(): void
     {
         Dotenv::createImmutable(dirname(__DIR__, 2))->safeLoad();
-        $this->config = new Configuration('MyMastodonApp', self::env('MASTODON_INSTANCE') ?: 'mastodon.social');
+        $this->instance = self::env('MASTODON_INSTANCE') ?: 'mastodon.social';
     }
 
     public function testPublicEndpoints(): void
     {
-        $api = new MastodonAPI($this->config);
+        $api = new MastodonAPI($this->instance);
 
         self::assertArrayHasKey('version', $api->get('/v2/instance'));
         self::assertLessThanOrEqual(1, count($api->get('/trends/tags', ['limit' => 1])));
@@ -38,7 +37,7 @@ final class LiveInstanceTest extends TestCase
             self::markTestSkipped('BEARER is not defined.');
         }
 
-        $account = (new MastodonAPI($this->config, new AccessToken($bearer)))->get('/accounts/verify_credentials');
+        $account = (new MastodonAPI($this->instance, new AccessToken($bearer)))->get('/accounts/verify_credentials');
 
         self::assertNotEmpty($account['username']);
     }

@@ -4,11 +4,11 @@ declare(strict_types=1);
 
 namespace Colorfield\Mastodon\Tests\Unit;
 
-use Colorfield\Mastodon\Configuration;
 use Colorfield\Mastodon\Exception\ApiException;
 use Colorfield\Mastodon\Exception\MastodonException;
 use Colorfield\Mastodon\Exception\TransportException;
 use Colorfield\Mastodon\Exception\UnexpectedResponseException;
+use Colorfield\Mastodon\Instance;
 use Colorfield\Mastodon\MastodonAPI;
 use Colorfield\Mastodon\OAuth\AccessToken;
 use Colorfield\Mastodon\Tests\Support\FakeMastodon;
@@ -26,11 +26,7 @@ final class MastodonAPITest extends TestCase
     protected function setUp(): void
     {
         $this->mastodon = new FakeMastodon();
-        $this->api = new MastodonAPI(
-            new Configuration('MyApp', 'mastodon.social'),
-            new AccessToken('s3cret'),
-            $this->mastodon->client,
-        );
+        $this->api = new MastodonAPI('mastodon.social', new AccessToken('s3cret'), $this->mastodon->client);
     }
 
     public function testGetReturnsTheDecodedResponse(): void
@@ -64,6 +60,19 @@ final class MastodonAPITest extends TestCase
         yield 'explicit version' => ['/v2/search', 'https://mastodon.social/api/v2/search'];
         yield 'alpha version' => ['/v1_alpha/x', 'https://mastodon.social/api/v1_alpha/x'];
         yield 'not a version' => ['/videos/1', 'https://mastodon.social/api/v1/videos/1'];
+    }
+
+    public function testInstanceCanBeAnObject(): void
+    {
+        $this->mastodon->willReturnJson([]);
+        $api = new MastodonAPI(new Instance('Mastodon.Example'), client: $this->mastodon->client);
+
+        $api->get('/trends/tags');
+
+        self::assertSame(
+            'https://mastodon.example/api/v1/trends/tags',
+            (string) $this->mastodon->lastRequest()->getUri(),
+        );
     }
 
     public function testGetSendsParametersInTheQueryString(): void
@@ -157,7 +166,7 @@ final class MastodonAPITest extends TestCase
     public function testWithoutTokenRequestsAreAnonymous(): void
     {
         $this->mastodon->willReturnJson([]);
-        $api = new MastodonAPI(new Configuration('MyApp', 'mastodon.social'), client: $this->mastodon->client);
+        $api = new MastodonAPI('mastodon.social', client: $this->mastodon->client);
 
         $api->get('/trends/tags');
 

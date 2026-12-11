@@ -22,11 +22,9 @@ Then get endpoints from the [Mastodon API documentation](https://docs.joinmastod
 Some endpoints do not require any authentication.
 
 ```php
-use Colorfield\Mastodon\Configuration;
 use Colorfield\Mastodon\MastodonAPI;
 
-$config = new Configuration('MyMastodonApp', 'mastodon.social');
-$api = new MastodonAPI($config);
+$api = new MastodonAPI('mastodon.social');
 
 $tags = $api->get('/trends/tags', ['limit' => 5]);
 ```
@@ -41,17 +39,16 @@ Users sign in on their instance, then come back to your application with a code 
 ### 1. Register your application
 
 ```php
-use Colorfield\Mastodon\Configuration;
+use Colorfield\Mastodon\Application;
 use Colorfield\Mastodon\MastodonOAuth;
 
-$config = new Configuration(
+$application = new Application(
     'MyMastodonApp',
-    'mastodon.social',
     scopes: ['read:accounts', 'write:statuses'],
     redirectUri: 'https://example.com/callback',
     website: 'https://example.com',
 );
-$oAuth = new MastodonOAuth($config);
+$oAuth = new MastodonOAuth('mastodon.social', $application);
 
 $credentials = $oAuth->registerApplication();
 ```
@@ -62,6 +59,17 @@ Do this once per instance. Store `$credentials->clientId` and `$credentials->cli
 use Colorfield\Mastodon\OAuth\ClientCredentials;
 
 $credentials = new ClientCredentials($clientId, $clientSecret);
+```
+
+The application is the same on every instance, but the credentials only work on the instance that issued them.
+If your users come from several instances, store the credentials by instance. `Instance` gives a key that is the
+same however the domain was typed:
+
+```php
+use Colorfield\Mastodon\Instance;
+
+$instance = new Instance(' Mastodon.Social '); // $instance->url is 'https://mastodon.social'
+$oAuth = new MastodonOAuth($instance, $application);
 ```
 
 Scopes default to `read` and `write`. Request only what you need,
@@ -115,7 +123,7 @@ $oAuth->revokeToken($credentials, $token);
 use Colorfield\Mastodon\MastodonAPI;
 use Colorfield\Mastodon\OAuth\AccessToken;
 
-$api = new MastodonAPI($config, new AccessToken($bearer));
+$api = new MastodonAPI('mastodon.social', new AccessToken($bearer));
 
 $account = $api->get('/accounts/verify_credentials');
 $followers = $api->get("/accounts/{$account['id']}/followers", ['limit' => 10]);
@@ -154,7 +162,7 @@ Invalid arguments, like a malformed instance or scope, throw an `InvalidArgument
 `MastodonAPI` and `MastodonOAuth` accept a Guzzle client as last argument, to define a proxy, timeouts, middlewares, ...
 
 ```php
-$api = new MastodonAPI($config, $token, new GuzzleHttp\Client(['timeout' => 5]));
+$api = new MastodonAPI('mastodon.social', $token, new GuzzleHttp\Client(['timeout' => 5]));
 ```
 
 ## Development

@@ -13,6 +13,7 @@ use Colorfield\Mastodon\OAuth\AccessToken;
 use Colorfield\Mastodon\OAuth\AuthorizationRequest;
 use Colorfield\Mastodon\OAuth\ClientCredentials;
 use GuzzleHttp\ClientInterface;
+use InvalidArgumentException;
 
 /**
  * OAuth 2 authorization code flow, with PKCE.
@@ -23,16 +24,23 @@ use GuzzleHttp\ClientInterface;
  */
 final readonly class MastodonOAuth
 {
+    private Instance $instance;
+
     private HttpClient $http;
 
     /**
+     * @param Instance|string $instance Domain or URL of the instance. Example: mastodon.social
      * @param ClientInterface|null $client Guzzle client, to customize timeouts, proxy, middlewares, ...
+     *
+     * @throws InvalidArgumentException If the instance is not valid.
      */
     public function __construct(
-        private Configuration $config,
+        Instance|string $instance,
+        private Application $application,
         ?ClientInterface $client = null,
     ) {
-        $this->http = new HttpClient($config->baseUrl, $client);
+        $this->instance = Instance::from($instance);
+        $this->http = new HttpClient($this->instance->url, $client);
     }
 
     /**
@@ -45,12 +53,12 @@ final readonly class MastodonOAuth
     public function registerApplication(): ClientCredentials
     {
         $params = [
-            'client_name' => $this->config->clientName,
-            'redirect_uris' => $this->config->redirectUri,
+            'client_name' => $this->application->name,
+            'redirect_uris' => $this->application->redirectUri,
             'scopes' => $this->scope(),
         ];
-        if ($this->config->website !== null) {
-            $params['website'] = $this->config->website;
+        if ($this->application->website !== null) {
+            $params['website'] = $this->application->website;
         }
 
         $data = $this->http->send('POST', '/api/v1/apps', $params);
@@ -76,7 +84,7 @@ final readonly class MastodonOAuth
         $query = [
             'response_type' => 'code',
             'client_id' => $credentials->clientId,
-            'redirect_uri' => $this->config->redirectUri,
+            'redirect_uri' => $this->application->redirectUri,
             'scope' => $this->scope(),
             'state' => $state,
             'code_challenge' => self::base64Url(hash('sha256', $codeVerifier, true)),
@@ -84,7 +92,7 @@ final readonly class MastodonOAuth
         ] + $options;
 
         return new AuthorizationRequest(
-            $this->config->baseUrl . '/oauth/authorize?' . http_build_query($query),
+            $this->instance->url . '/oauth/authorize?' . http_build_query($query),
             $state,
             $codeVerifier,
         );
@@ -106,7 +114,7 @@ final readonly class MastodonOAuth
         array $callbackParams,
     ): AccessToken {
         // Out of band, the instance only displays the code: there is nothing else to check.
-        if ($this->config->redirectUri !== Configuration::OUT_OF_BAND_URI) {
+        if ($this->application->redirectUri !== Application::OUT_OF_BAND_URI) {
             $state = $callbackParams['state'] ?? null;
             if (!is_string($state) || $state === '' || !hash_equals($request->state, $state)) {
                 throw new InvalidCallbackException('The state is not the one of the authorization request.');
@@ -171,7 +179,7 @@ final readonly class MastodonOAuth
             'grant_type' => $grantType,
             'client_id' => $credentials->clientId,
             'client_secret' => $credentials->clientSecret,
-            'redirect_uri' => $this->config->redirectUri,
+            'redirect_uri' => $this->application->redirectUri,
         ] + $params);
 
         $scope = $data['scope'] ?? null;
@@ -184,7 +192,7 @@ final readonly class MastodonOAuth
 
     private function scope(): string
     {
-        return implode(' ', $this->config->scopes);
+        return implode(' ', $this->application->scopes);
     }
 
     /**

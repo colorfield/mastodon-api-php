@@ -4,11 +4,12 @@ declare(strict_types=1);
 
 namespace Colorfield\Mastodon\Tests\Unit;
 
-use Colorfield\Mastodon\Configuration;
+use Colorfield\Mastodon\Application;
 use Colorfield\Mastodon\Exception\ApiException;
 use Colorfield\Mastodon\Exception\AuthorizationDeniedException;
 use Colorfield\Mastodon\Exception\InvalidCallbackException;
 use Colorfield\Mastodon\Exception\MastodonException;
+use Colorfield\Mastodon\Instance;
 use Colorfield\Mastodon\Exception\UnexpectedResponseException;
 use Colorfield\Mastodon\MastodonOAuth;
 use Colorfield\Mastodon\OAuth\AccessToken;
@@ -71,7 +72,7 @@ final class MastodonOAuthTest extends TestCase
     {
         $this->mastodon->willReturnJson(['client_id' => 'new-id', 'client_secret' => 'new-secret']);
 
-        (new MastodonOAuth(new Configuration('MyApp', 'mastodon.social'), $this->mastodon->client))
+        (new MastodonOAuth('mastodon.social', new Application('MyApp'), $this->mastodon->client))
             ->registerApplication();
 
         self::assertArrayNotHasKey('website', $this->mastodon->lastJsonBody());
@@ -99,6 +100,19 @@ final class MastodonOAuthTest extends TestCase
         self::assertSame($request->state, $query['state']);
         self::assertStringNotContainsString('client-secret', $request->url);
         self::assertSame(0, $this->mastodon->requestCount());
+    }
+
+    public function testInstanceCanBeAnObject(): void
+    {
+        $oAuth = new MastodonOAuth(
+            new Instance('Mastodon.Example'),
+            new Application('MyApp'),
+            $this->mastodon->client,
+        );
+
+        $request = $oAuth->createAuthorizationRequest($this->credentials);
+
+        self::assertStringStartsWith('https://mastodon.example/oauth/authorize?', $request->url);
     }
 
     public function testAuthorizationRequestUsesPkce(): void
@@ -242,7 +256,7 @@ final class MastodonOAuthTest extends TestCase
     public function testCompleteAuthorizationOutOfBandNeedsOnlyTheCode(array $callbackParams): void
     {
         $this->mastodon->willReturnJson(self::TOKEN_RESPONSE);
-        $oAuth = new MastodonOAuth(new Configuration('MyApp', 'mastodon.social'), $this->mastodon->client);
+        $oAuth = new MastodonOAuth('mastodon.social', new Application('MyApp'), $this->mastodon->client);
 
         $token = $oAuth->completeAuthorization($this->credentials, $this->pendingRequest(), $callbackParams);
 
@@ -271,7 +285,7 @@ final class MastodonOAuthTest extends TestCase
 
     public function testCompleteAuthorizationOutOfBandStillNeedsACode(): void
     {
-        $oAuth = new MastodonOAuth(new Configuration('MyApp', 'mastodon.social'), $this->mastodon->client);
+        $oAuth = new MastodonOAuth('mastodon.social', new Application('MyApp'), $this->mastodon->client);
 
         $this->expectException(InvalidCallbackException::class);
 
@@ -361,9 +375,9 @@ final class MastodonOAuthTest extends TestCase
     private function oAuth(): MastodonOAuth
     {
         return new MastodonOAuth(
-            new Configuration(
+            'mastodon.social',
+            new Application(
                 'MyApp',
-                'mastodon.social',
                 scopes: ['read:accounts', 'push'],
                 redirectUri: 'https://myapp.example/callback',
                 website: 'https://myapp.example',

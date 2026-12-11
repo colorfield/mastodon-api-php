@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Colorfield\Mastodon\Tests\Integration;
 
-use Colorfield\Mastodon\Configuration;
+use Colorfield\Mastodon\Application;
 use Colorfield\Mastodon\Exception\ApiException;
 use Colorfield\Mastodon\Exception\TransportException;
 use Colorfield\Mastodon\MastodonAPI;
@@ -37,15 +37,14 @@ final class OAuthFlowTest extends TestCase
 
     public function testUserAuthorizesTheApplicationThenLogsOut(): void
     {
-        $config = $this->config(['read:accounts', 'write']);
-        $oAuth = new MastodonOAuth($config);
+        $oAuth = $this->oAuth(['read:accounts', 'write']);
 
         $credentials = $oAuth->registerApplication();
         $request = $oAuth->createAuthorizationRequest($credentials);
         $token = $oAuth->completeAuthorization($credentials, $request, $this->approve($request));
         self::assertSame(['read:accounts', 'write'], $token->scopes);
 
-        $api = new MastodonAPI($config, $token);
+        $api = new MastodonAPI(self::$server->url, $token);
         self::assertSame('alice', $api->get('/accounts/verify_credentials')['username']);
 
         $oAuth->revokeToken($credentials, $token);
@@ -54,7 +53,7 @@ final class OAuthFlowTest extends TestCase
 
     public function testOutOfBandFlow(): void
     {
-        $oAuth = new MastodonOAuth(new Configuration('MyApp', self::$server->url));
+        $oAuth = new MastodonOAuth(self::$server->url, new Application('MyApp'));
         $credentials = $oAuth->registerApplication();
         $request = $oAuth->createAuthorizationRequest($credentials);
 
@@ -68,7 +67,7 @@ final class OAuthFlowTest extends TestCase
 
     public function testStolenCodeIsUselessWithoutTheVerifier(): void
     {
-        $oAuth = new MastodonOAuth($this->config());
+        $oAuth = $this->oAuth();
         $credentials = $oAuth->registerApplication();
         $request = $oAuth->createAuthorizationRequest($credentials);
         $callback = $this->approve($request);
@@ -82,7 +81,7 @@ final class OAuthFlowTest extends TestCase
 
     public function testCodeCanOnlyBeUsedOnce(): void
     {
-        $oAuth = new MastodonOAuth($this->config());
+        $oAuth = $this->oAuth();
         $credentials = $oAuth->registerApplication();
         $request = $oAuth->createAuthorizationRequest($credentials);
         $callback = $this->approve($request);
@@ -96,7 +95,7 @@ final class OAuthFlowTest extends TestCase
 
     public function testWrongClientSecretIsRefused(): void
     {
-        $oAuth = new MastodonOAuth($this->config());
+        $oAuth = $this->oAuth();
         $credentials = new ClientCredentials($oAuth->registerApplication()->clientId, 'wrong');
 
         $this->assertApiError(401, static fn () => $oAuth->fetchAppToken($credentials));
@@ -104,23 +103,22 @@ final class OAuthFlowTest extends TestCase
 
     public function testAppTokenIsNotLinkedToAUser(): void
     {
-        $config = $this->config();
-        $oAuth = new MastodonOAuth($config);
-        $api = new MastodonAPI($config, $oAuth->fetchAppToken($oAuth->registerApplication()));
+        $oAuth = $this->oAuth();
+        $api = new MastodonAPI(self::$server->url, $oAuth->fetchAppToken($oAuth->registerApplication()));
 
         $this->assertApiError(422, static fn () => $api->get('/accounts/verify_credentials'));
     }
 
     public function testGrantedScopesLimitTheApi(): void
     {
-        $api = new MastodonAPI($this->config(), $this->authorize(['read']));
+        $api = new MastodonAPI(self::$server->url, $this->authorize(['read']));
 
         $this->assertApiError(403, static fn () => $api->post('/statuses', ['status' => 'Hello']));
     }
 
     public function testParametersReachTheServer(): void
     {
-        $api = new MastodonAPI($this->config(), $this->authorize(['read', 'write']));
+        $api = new MastodonAPI(self::$server->url, $this->authorize(['read', 'write']));
 
         self::assertCount(1, $api->get('/trends/tags', ['limit' => 1]));
         self::assertSame(
@@ -134,7 +132,7 @@ final class OAuthFlowTest extends TestCase
     public function testUnreachableInstance(): void
     {
         $server = MockServer::start();
-        $api = new MastodonAPI(new Configuration('MyApp', $server->url));
+        $api = new MastodonAPI($server->url);
         $server->stop();
 
         $this->expectException(TransportException::class);
@@ -145,9 +143,9 @@ final class OAuthFlowTest extends TestCase
     /**
      * @param list<string> $scopes
      */
-    private function config(array $scopes = ['read']): Configuration
+    private function oAuth(array $scopes = ['read']): MastodonOAuth
     {
-        return new Configuration('MyApp', self::$server->url, $scopes, self::CALLBACK);
+        return new MastodonOAuth(self::$server->url, new Application('MyApp', $scopes, self::CALLBACK));
     }
 
     /**
@@ -155,7 +153,7 @@ final class OAuthFlowTest extends TestCase
      */
     private function authorize(array $scopes): AccessToken
     {
-        $oAuth = new MastodonOAuth($this->config($scopes));
+        $oAuth = $this->oAuth($scopes);
         $credentials = $oAuth->registerApplication();
         $request = $oAuth->createAuthorizationRequest($credentials);
 
