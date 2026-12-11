@@ -163,7 +163,40 @@ Responses are decoded as arrays. Endpoints use the version 1 of the API by defau
 $results = $api->get('/v2/search', ['q' => 'mastodon', 'type' => 'hashtags']);
 ```
 
-File uploads and streaming are not supported yet.
+Streaming is not supported yet.
+
+### Files
+
+Give a `File` to the parameters that expect one:
+
+```php
+use Colorfield\Mastodon\File;
+
+$media = $api->post('/v2/media', [
+    'file' => File::fromPath('/path/to/elephant.jpg'),
+    'description' => 'An elephant in the savanna',
+]);
+$api->post('/statuses', ['status' => 'Hello', 'media_ids' => [$media['id']]]);
+
+$api->patch('/accounts/update_credentials', ['avatar' => File::fromPath('/path/to/avatar.png')]);
+```
+
+The extension gives the type of the file. If the path has none, like the temporary file of a form, add a name:
+`File::fromPath($_FILES['image']['tmp_name'], $_FILES['image']['name'])`. For a file that is not on the disk, use
+`File::fromContents($contents, 'chart.png')`.
+
+Images are ready at once. Videos and sounds are processed later, their `url` is `null` in the meantime. Wait for it
+before attaching them to a status:
+
+```php
+for ($i = 0; $media['url'] === null && $i < 30; $i++) {
+    sleep(2);
+    $media = $api->get("/media/{$media['id']}");
+}
+```
+
+Requests are limited to 30 seconds. For large files, define a longer `timeout` in a
+[custom HTTP client](#custom-http-client).
 
 ### Pagination
 

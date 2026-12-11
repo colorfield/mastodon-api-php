@@ -7,6 +7,7 @@ namespace Colorfield\Mastodon\Http;
 use Colorfield\Mastodon\Exception\ApiException;
 use Colorfield\Mastodon\Exception\TransportException;
 use Colorfield\Mastodon\Exception\UnexpectedResponseException;
+use Colorfield\Mastodon\File;
 use Colorfield\Mastodon\OAuth\AccessToken;
 use Colorfield\Mastodon\RateLimit;
 use DateTimeImmutable;
@@ -14,7 +15,9 @@ use GuzzleHttp\Client;
 use GuzzleHttp\ClientInterface;
 use GuzzleHttp\Exception\GuzzleException;
 use GuzzleHttp\RequestOptions;
+use InvalidArgumentException;
 use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\StreamInterface;
 use SensitiveParameter;
 
 /**
@@ -76,9 +79,16 @@ final readonly class HttpClient
             $options[RequestOptions::HEADERS]['Authorization'] = 'Bearer ' . $token->value;
         }
         if ($params !== []) {
+            $files = array_filter($params, static fn (mixed $value): bool => $value instanceof File);
+            $fields = array_diff_key($params, $files);
+            self::rejectFiles($fields, 'A file must be a parameter itself, not a part of one.');
+
             // A body has no defined meaning on GET and DELETE, instances ignore it.
             if (in_array($method, ['GET', 'DELETE'], true)) {
+                self::rejectFiles($files, sprintf('A %s request cannot send a file.', $method));
                 $options[RequestOptions::QUERY] = self::buildQuery($params);
+            } elseif ($files !== []) {
+                $options[RequestOptions::MULTIPART] = self::buildParts($fields, $files);
             } else {
                 $options[RequestOptions::JSON] = $params;
             }
@@ -144,6 +154,39 @@ final readonly class HttpClient
         }
 
         return null;
+    }
+
+    /**
+     * @param array<string, mixed> $params
+     */
+    private static function rejectFiles(array $params, string $message): void
+    {
+        array_walk_recursive($params, static function (mixed $value) use ($message): void {
+            if ($value instanceof File) {
+                throw new InvalidArgumentException($message);
+            }
+        });
+    }
+
+    /**
+     * @param array<string, mixed> $fields
+     * @param array<string, File> $files
+     *
+     * @return list<array{name: string, contents: string|StreamInterface, filename?: string}>
+     */
+    private static function buildParts(array $fields, array $files): array
+    {
+        $parts = [];
+        // Names and values follow the rules of the query string.
+        foreach (array_filter(explode('&', self::buildQuery($fields))) as $pair) {
+            [$name, $value] = explode('=', $pair, 2) + ['', ''];
+            $parts[] = ['name' => rawurldecode($name), 'contents' => rawurldecode($value)];
+        }
+        foreach ($files as $name => $file) {
+            $parts[] = ['name' => $name, 'contents' => $file->open(), 'filename' => $file->name];
+        }
+
+        return $parts;
     }
 
     /**

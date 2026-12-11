@@ -73,3 +73,13 @@ _Avoid_: Offset, page number, link
 **Rate limit**:
 The number of requests that an instance accepts from an application in a period of time.
 _Avoid_: Quota, throttle
+
+### Writing
+
+**File**:
+Content that an application sends to an instance as the parameter of an endpoint.
+_Avoid_: Upload, attachment
+
+**Media**:
+What an instance makes of a file, to attach it to a status. It has no URL until it is processed.
+_Avoid_: File, attachment

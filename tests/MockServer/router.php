@@ -3,7 +3,7 @@
 /**
  * Minimal Mastodon instance, for the integration tests.
  *
- * Follows the rules of https://docs.joinmastodon.org/methods/oauth/ that the
+ * Follows the rules of https://docs.joinmastodon.org/methods/ that the
  * library depends on, and refuses what Mastodon refuses. The user always
  * approves the authorization. Started by MockServer.
  */
@@ -13,7 +13,7 @@ declare(strict_types=1);
 $stateFile = getenv('MOCK_SERVER_STATE') ?: throw new RuntimeException('MOCK_SERVER_STATE is not defined.');
 $state = is_file($stateFile)
     ? json_decode((string) file_get_contents($stateFile), true, flags: JSON_THROW_ON_ERROR)
-    : ['apps' => [], 'codes' => [], 'tokens' => []];
+    : ['apps' => [], 'codes' => [], 'tokens' => [], 'media' => []];
 
 $save = static function () use (&$state, $stateFile): void {
     file_put_contents($stateFile, json_encode($state, JSON_THROW_ON_ERROR));
@@ -189,12 +189,59 @@ switch ($route) {
         $respond(array_map(static fn (string $type): array => ['id' => '1', 'type' => $type], $types));
 
         // no break
+    case 'POST /api/v2/media':
+        $requireUser('write:media');
+        $file = $_FILES['file'] ?? null;
+        if ($file === null || $file['error'] !== UPLOAD_ERR_OK || $file['size'] === 0) {
+            $fail(422, "Validation failed: File can't be blank");
+        }
+        // Like Mastodon, the type comes from the content, and only images are processed at once.
+        $type = explode('/', (string) (new finfo(FILEINFO_MIME_TYPE))->file($file['tmp_name']))[0];
+        $id = (string) (count($state['media']) + 1);
+        $state['media'][$id] = [
+            'id' => $id,
+            'type' => $type,
+            'url' => 'https://files.mastodon.example/original/' . $file['name'],
+            'preview_url' => 'https://files.mastodon.example/small/' . $file['name'],
+            'remote_url' => null,
+            'meta' => new stdClass(),
+            'description' => $body['description'] ?? null,
+            'blurhash' => null,
+            // Not in Mastodon: lets the tests check what was received.
+            'mock_sha256' => hash_file('sha256', $file['tmp_name']),
+        ];
+        $save();
+        $respond(
+            $type === 'image' ? $state['media'][$id] : ['url' => null] + $state['media'][$id],
+            $type === 'image' ? 200 : 202,
+        );
+
+        // no break
+    case 'GET /api/v1/media/1':
+    case 'GET /api/v1/media/2':
+        $requireUser('write:media');
+        $media = $state['media'][basename($path)] ?? null;
+        if ($media === null) {
+            $fail(404, 'Record not found');
+        }
+        // The first check is always too early.
+        $state['checked'][$media['id']] = ($state['checked'][$media['id']] ?? 0) + 1;
+        $save();
+        $isProcessed = $media['type'] === 'image' || $state['checked'][$media['id']] > 1;
+        $respond($isProcessed ? $media : ['url' => null] + $media, $isProcessed ? 200 : 206);
+
+        // no break
     case 'POST /api/v1/statuses':
         $requireUser('write:statuses');
-        if (($body['status'] ?? '') === '') {
+        $attachments = array_intersect_key($state['media'], array_flip($body['media_ids'] ?? []));
+        if (($body['status'] ?? '') === '' && $attachments === []) {
             $fail(422, "Validation failed: Text can't be blank");
         }
-        $respond(['id' => '10', 'content' => '<p>' . htmlspecialchars($body['status']) . '</p>']);
+        $respond([
+            'id' => '10',
+            'content' => '<p>' . htmlspecialchars($body['status'] ?? '') . '</p>',
+            'media_attachments' => array_values($attachments),
+        ]);
 
         // no break
     case 'DELETE /api/v1/statuses/10':
