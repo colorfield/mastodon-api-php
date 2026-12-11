@@ -8,6 +8,10 @@ use RuntimeException;
 
 /**
  * Runs tests/MockServer/router.php with the PHP built-in server, on a free port.
+ *
+ * Use it for what only real HTTP proves: requests that depend on each other (PKCE, revocation),
+ * encoding, an unreachable instance. It does not replace the tests with FakeMastodon: a server
+ * that tolerates a missing parameter does not report it.
  */
 final class MockServer
 {

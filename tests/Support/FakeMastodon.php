@@ -15,6 +15,10 @@ use Throwable;
 
 /**
  * Replaces the network: a real Guzzle client, with queued responses and recorded requests.
+ *
+ * Use it to specify what the library sends and what it decides on its own, and to get responses
+ * that a server does not give on demand. Keep these tests even when MockServer plays the same
+ * flow: they are the ones that notice a parameter that is not sent anymore.
  */
 final class FakeMastodon
 {
