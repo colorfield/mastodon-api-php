@@ -13,10 +13,12 @@ declare(strict_types=1);
 $stateFile = getenv('MOCK_SERVER_STATE') ?: throw new RuntimeException('MOCK_SERVER_STATE is not defined.');
 $state = is_file($stateFile)
     ? json_decode((string) file_get_contents($stateFile), true, flags: JSON_THROW_ON_ERROR)
-    : ['apps' => [], 'codes' => [], 'tokens' => [], 'media' => []];
+    : ['apps' => [], 'codes' => [], 'tokens' => [], 'media' => [], 'statuses' => []];
 
 $save = static function () use (&$state, $stateFile): void {
-    file_put_contents($stateFile, json_encode($state, JSON_THROW_ON_ERROR));
+    // In one step, as the streaming host can read it at any time.
+    file_put_contents($stateFile . '.new', json_encode($state, JSON_THROW_ON_ERROR));
+    rename($stateFile . '.new', $stateFile);
 };
 $respond = static function (array $data, int $status = 200): never {
     http_response_code($status);
@@ -74,6 +76,12 @@ $requireUser = static function (string $scope) use (&$state, $fail): void {
         $fail(403, 'This action is outside the authorized scopes');
     }
 };
+
+$streamingUrl = getenv('MOCK_SERVER_STREAMING') ?: '';
+if ($streamingUrl !== '' && str_starts_with($path, '/api/v1/streaming/')) {
+    header('Location: ' . $streamingUrl . $_SERVER['REQUEST_URI'], true, 301);
+    exit;
+}
 
 switch ($route) {
     case 'GET /health':
@@ -171,6 +179,41 @@ switch ($route) {
         $respond([]);
 
         // no break
+    case 'GET /api/v2/instance':
+        $respond([
+            'domain' => $_SERVER['HTTP_HOST'],
+            'version' => '5.0.1',
+            'configuration' => [
+                'urls' => ['streaming' => preg_replace('/^http/', 'ws', $streamingUrl ?: 'http://' . $_SERVER['HTTP_HOST'])],
+            ],
+        ]);
+
+        // no break
+    case 'GET /api/v1/streaming/user':
+        if (!isset($_SERVER['HTTP_AUTHORIZATION'])) {
+            $fail(401, 'Missing access token');
+        }
+        $requireUser('read:statuses');
+        header('Content-Type: text/event-stream');
+        $send = static function (string $text): void {
+            echo $text;
+            ob_get_level() > 0 && ob_flush();
+            flush();
+        };
+        $send(":)\n");
+        $send("event: filters_changed\ndata: undefined\n\n");
+        // Sends the next status that is posted, then closes the connection.
+        $known = count($state['statuses']);
+        for ($i = 0; $i < 100; $i++) {
+            $statuses = json_decode((string) file_get_contents($stateFile), true, flags: JSON_THROW_ON_ERROR)['statuses'];
+            if (count($statuses) > $known) {
+                $send(":thump\nevent: update\ndata: " . json_encode(end($statuses), JSON_THROW_ON_ERROR) . "\n\n");
+                break;
+            }
+            usleep(50_000);
+        }
+        exit;
+
     case 'GET /api/v1/accounts/verify_credentials':
         $requireUser('read:accounts');
         $respond(['id' => '1', 'username' => 'alice', 'acct' => 'alice', 'display_name' => 'Alice']);
@@ -237,11 +280,14 @@ switch ($route) {
         if (($body['status'] ?? '') === '' && $attachments === []) {
             $fail(422, "Validation failed: Text can't be blank");
         }
-        $respond([
+        $status = [
             'id' => '10',
             'content' => '<p>' . htmlspecialchars($body['status'] ?? '') . '</p>',
             'media_attachments' => array_values($attachments),
-        ]);
+        ];
+        $state['statuses'][] = $status;
+        $save();
+        $respond($status);
 
         // no break
     case 'DELETE /api/v1/statuses/10':

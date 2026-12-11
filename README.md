@@ -163,8 +163,6 @@ Responses are decoded as arrays. Endpoints use the version 1 of the API by defau
 $results = $api->get('/v2/search', ['q' => 'mastodon', 'type' => 'hashtags']);
 ```
 
-Streaming is not supported yet.
-
 ### Files
 
 Give a `File` to the parameters that expect one:
@@ -197,6 +195,42 @@ for ($i = 0; $media['url'] === null && $i < 30; $i++) {
 
 Requests are limited to 30 seconds. For large files, define a longer `timeout` in a
 [custom HTTP client](#custom-http-client).
+
+### Streaming
+
+`stream()` receives events as they happen, from the
+[streaming endpoints](https://docs.joinmastodon.org/methods/streaming/). The connection stays open: use it in a command
+line process, not in a web page. It requires the token of a user, with the `read:statuses` scope, and
+`read:notifications` for the notifications.
+
+```php
+foreach ($api->stream('/streaming/user') as $event) {
+    if ($event->name === 'update') {
+        echo $event->payload['account']['acct'], ': ', $event->payload['content'], PHP_EOL;
+    }
+}
+```
+
+The payload is an array for an entity, a string for an identifier (`delete`), or `null`.
+
+The loop ends when the instance closes the connection, for example when it restarts. A lost connection throws a
+`TransportException`, at most one minute after the last sign of life of the instance. Reconnect in both cases, after a
+pause. Events sent in the meantime are lost: read the timeline to catch up.
+
+```php
+while (true) {
+    try {
+        foreach ($api->stream('/streaming/user') as $event) {
+            // ...
+        }
+    } catch (TransportException) {
+    }
+    sleep(10);
+}
+```
+
+PHP must have `allow_url_fopen` enabled, which is the default. With a [custom HTTP client](#custom-http-client), keep the
+default handler of Guzzle: cURL alone waits for the end of the response.
 
 ### Pagination
 

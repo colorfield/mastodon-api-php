@@ -10,7 +10,9 @@ use Colorfield\Mastodon\Exception\UnexpectedResponseException;
 use Colorfield\Mastodon\File;
 use Colorfield\Mastodon\OAuth\AccessToken;
 use Colorfield\Mastodon\RateLimit;
+use Colorfield\Mastodon\StreamEvent;
 use DateTimeImmutable;
+use Generator;
 use GuzzleHttp\Client;
 use GuzzleHttp\ClientInterface;
 use GuzzleHttp\Exception\GuzzleException;
@@ -27,6 +29,11 @@ use SensitiveParameter;
  */
 final readonly class HttpClient
 {
+    /**
+     * Seconds. Instances send a heartbeat more often than that.
+     */
+    private const STREAM_TIMEOUT = 60;
+
     private ClientInterface $client;
 
     public function __construct(
@@ -71,13 +78,7 @@ final readonly class HttpClient
         array $params = [],
         ?AccessToken $token = null,
     ): Response {
-        $options = [
-            RequestOptions::HTTP_ERRORS => false,
-            RequestOptions::HEADERS => ['Accept' => 'application/json'],
-        ];
-        if ($token !== null) {
-            $options[RequestOptions::HEADERS]['Authorization'] = 'Bearer ' . $token->value;
-        }
+        $options = [];
         if ($params !== []) {
             $files = array_filter($params, static fn (mixed $value): bool => $value instanceof File);
             $fields = array_diff_key($params, $files);
@@ -94,6 +95,78 @@ final readonly class HttpClient
             }
         }
 
+        $response = $this->respond($method, $path, $token, $options);
+
+        $body = (string) $response->getBody();
+        $data = $body === '' ? [] : json_decode($body, true);
+        if (!is_array($data)) {
+            throw new UnexpectedResponseException(
+                sprintf('%s %s%s did not return a JSON object or array.', $method, $this->baseUrl, $path)
+            );
+        }
+
+        return new Response($data, $response->getHeaderLine('Link'), self::rateLimit($response));
+    }
+
+    /**
+     * Opens a connection that stays open, to receive events.
+     *
+     * @param array<string, mixed> $params
+     *
+     * @return Generator<int, StreamEvent>
+     *
+     * @throws ApiException|TransportException|UnexpectedResponseException
+     */
+    public function stream(string $path, array $params, ?AccessToken $token): Generator
+    {
+        self::rejectFiles($params, 'A GET request cannot send a file.');
+
+        $response = $this->respond('GET', $path, $token, [
+            RequestOptions::HEADERS => ['Accept' => 'text/event-stream'],
+            RequestOptions::QUERY => self::buildQuery($params),
+            RequestOptions::STREAM => true,
+            // Time without receiving anything, not the duration of the stream.
+            RequestOptions::TIMEOUT => self::STREAM_TIMEOUT,
+            RequestOptions::READ_TIMEOUT => self::STREAM_TIMEOUT,
+        ]);
+        if (!str_starts_with($response->getHeaderLine('Content-Type'), 'text/event-stream')) {
+            throw new UnexpectedResponseException(sprintf('GET %s%s did not return a stream.', $this->baseUrl, $path));
+        }
+
+        return EventReader::read($response->getBody());
+    }
+
+    /**
+     * The same HTTP client, for another host.
+     */
+    public function withBaseUrl(string $baseUrl): self
+    {
+        return new self($baseUrl, $this->client);
+    }
+
+    /**
+     * Sends a request, and translates everything that is not a success.
+     *
+     * @param array<string, mixed> $options Options of Guzzle.
+     *
+     * @throws ApiException|TransportException
+     */
+    private function respond(
+        string $method,
+        string $path,
+        ?AccessToken $token,
+        #[SensitiveParameter]
+        array $options,
+    ): ResponseInterface {
+        $headers = ['Accept' => 'application/json'];
+        if ($token !== null) {
+            $headers['Authorization'] = 'Bearer ' . $token->value;
+        }
+        $options = array_replace_recursive(
+            [RequestOptions::HTTP_ERRORS => false, RequestOptions::HEADERS => $headers],
+            $options,
+        );
+
         try {
             $response = $this->client->request($method, $this->baseUrl . $path, $options);
         } catch (GuzzleException $e) {
@@ -104,24 +177,18 @@ final readonly class HttpClient
         }
 
         $status = $response->getStatusCode();
-        $body = (string) $response->getBody();
-        $data = $body === '' ? [] : json_decode($body, true);
-
         if ($status < 200 || $status >= 300) {
+            $payload = json_decode((string) $response->getBody(), true);
+
             throw new ApiException(
                 $status,
-                is_array($data) ? $data : [],
+                is_array($payload) ? $payload : [],
                 $response->getReasonPhrase(),
                 self::rateLimit($response),
             );
         }
-        if (!is_array($data)) {
-            throw new UnexpectedResponseException(
-                sprintf('%s %s%s did not return a JSON object or array.', $method, $this->baseUrl, $path)
-            );
-        }
 
-        return new Response($data, $response->getHeaderLine('Link'), self::rateLimit($response));
+        return $response;
     }
 
     private static function rateLimit(ResponseInterface $response): ?RateLimit

@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace Colorfield\Mastodon;
 
 use Colorfield\Mastodon\Exception\MastodonException;
+use Colorfield\Mastodon\Exception\UnexpectedResponseException;
 use Colorfield\Mastodon\Http\HttpClient;
 use Colorfield\Mastodon\OAuth\AccessToken;
+use Generator;
 use GuzzleHttp\ClientInterface;
 use InvalidArgumentException;
 
@@ -26,6 +28,8 @@ final readonly class MastodonAPI
      */
     private const POSITIONS = ['max_id', 'min_id', 'since_id'];
 
+    private string $url;
+
     private HttpClient $http;
 
     /**
@@ -40,7 +44,8 @@ final readonly class MastodonAPI
         private ?AccessToken $token = null,
         ?ClientInterface $client = null,
     ) {
-        $this->http = new HttpClient(Instance::from($instance)->url, $client);
+        $this->url = Instance::from($instance)->url;
+        $this->http = new HttpClient($this->url, $client);
     }
 
     /**
@@ -121,6 +126,48 @@ final readonly class MastodonAPI
     public function delete(string $endpoint, array $params = []): array
     {
         return $this->request('DELETE', $endpoint, $params);
+    }
+
+    /**
+     * Receives events as they happen, over a connection that stays open.
+     *
+     * The loop over the events ends when the instance closes the connection. A lost connection throws a
+     * TransportException. In both cases, call this method again to continue.
+     *
+     * @param string $endpoint Example: '/streaming/user'
+     * @param array<string, mixed> $params Sent in the query string.
+     *
+     * @return Generator<int, StreamEvent>
+     *
+     * @throws MastodonException
+     */
+    public function stream(string $endpoint, array $params = []): Generator
+    {
+        return $this->http
+            ->withBaseUrl($this->streamingUrl())
+            ->stream(self::path($endpoint), $params, $this->token);
+    }
+
+    /**
+     * An instance can have another host for streaming. It redirects to it, but a redirection
+     * to another host loses the token.
+     */
+    private function streamingUrl(): string
+    {
+        $url = $this->get('/v2/instance');
+        foreach (['configuration', 'urls', 'streaming'] as $key) {
+            $url = is_array($url) ? $url[$key] ?? null : null;
+        }
+        if (!is_string($url)) {
+            return $this->url;
+        }
+
+        try {
+            // The url is the one of the WebSocket: wss://streaming.mastodon.example
+            return (new Instance((string) preg_replace('#^ws(s?)://#i', 'http$1://', $url)))->url;
+        } catch (InvalidArgumentException $e) {
+            throw new UnexpectedResponseException('The instance gave an invalid streaming host.', previous: $e);
+        }
     }
 
     /**
