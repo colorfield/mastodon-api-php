@@ -1,175 +1,111 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Colorfield\Mastodon;
 
+use Colorfield\Mastodon\Exception\MastodonException;
+use Colorfield\Mastodon\Http\HttpClient;
+use Colorfield\Mastodon\OAuth\AccessToken;
 use GuzzleHttp\ClientInterface;
-use GuzzleHttp\Exception\GuzzleException;
-use InvalidArgumentException;
-use Exception;
-use GuzzleHttp\Client;
 
 /**
- * MastodonAPI
+ * Mastodon REST API client.
  *
- * @category Third party
- * @package  Mastodon-API-PHP
- * @author   Christophe Jossart <christophe@colorfield.eu>
- * @license  Apache License 2.0
- * @version  Release: <0.1.4>
- * @link     https://github.com/colorfield/mastodon-api-php
+ * Endpoints are those of the Mastodon documentation, without the /api prefix.
+ * The version defaults to v1: '/statuses' and '/v1/statuses' are the same, use
+ * '/v2/search' for other versions.
+ *
+ * @see https://docs.joinmastodon.org/methods/
  */
-class MastodonAPI
+final readonly class MastodonAPI
 {
-    // @todo improve return type for the api response
+    private HttpClient $http;
 
     /**
-     * Class Constructor.
-     *
-     * @param ConfigurationVO $config The configuration value object.
-     * @param ClientInterface $client The client interface. Optional, defaults to new Client().
+     * @param AccessToken|null $token Without it, only public endpoints are available.
+     * @param ClientInterface|null $client Guzzle client, to customize timeouts, proxy, middlewares, ...
      */
     public function __construct(
-        public ConfigurationVO $config,
-        public ClientInterface $client = new Client()
+        Configuration $config,
+        private ?AccessToken $token = null,
+        ?ClientInterface $client = null,
     ) {
+        $this->http = new HttpClient($config->baseUrl, $client);
     }
 
     /**
-     * Sends a request to the specified API endpoint and returns the response.
+     * @param array<string, mixed> $params Sent in the query string.
      *
-     * @param string $endpoint
-     *   The API endpoint to send the request to.
-     * @param string $method
-     *   The HTTP method to use for the request ('get' or 'post').
-     * @param array $json
-     *   An array of data to send with the request in JSON format.
-     * @param bool $authenticate
-     *   Use OAuth. Defaults to true.
+     * @return array<mixed>
      *
-     * @return mixed
-     *   The response body from the API endpoint, or null if there was an error.
-     * @throws GuzzleException|InvalidArgumentException|Exception
+     * @throws MastodonException
      */
-    private function getResponse(string $endpoint, string $method, array $json, bool $authenticate = true): mixed
+    public function get(string $endpoint, array $params = []): array
     {
-        $uri = $this->config->getBaseUrl() . '/api/';
-        $uri .= ConfigurationVO::API_VERSION . $endpoint;
+        return $this->request('GET', $endpoint, $params);
+    }
 
-        $allowedMethods = array_column(HttpOperation::cases(), 'name');
-        if (!in_array($method, $allowedMethods)) {
-            throw new InvalidArgumentException('ERROR: only ' . implode(',', $allowedMethods) . 'are allowed');
+    /**
+     * @param array<string, mixed> $params Sent as JSON.
+     *
+     * @return array<mixed>
+     *
+     * @throws MastodonException
+     */
+    public function post(string $endpoint, array $params = []): array
+    {
+        return $this->request('POST', $endpoint, $params);
+    }
+
+    /**
+     * @param array<string, mixed> $params Sent as JSON.
+     *
+     * @return array<mixed>
+     *
+     * @throws MastodonException
+     */
+    public function put(string $endpoint, array $params = []): array
+    {
+        return $this->request('PUT', $endpoint, $params);
+    }
+
+    /**
+     * @param array<string, mixed> $params Sent as JSON.
+     *
+     * @return array<mixed>
+     *
+     * @throws MastodonException
+     */
+    public function patch(string $endpoint, array $params = []): array
+    {
+        return $this->request('PATCH', $endpoint, $params);
+    }
+
+    /**
+     * @param array<string, mixed> $params Sent in the query string.
+     *
+     * @return array<mixed>
+     *
+     * @throws MastodonException
+     */
+    public function delete(string $endpoint, array $params = []): array
+    {
+        return $this->request('DELETE', $endpoint, $params);
+    }
+
+    /**
+     * @param array<string, mixed> $params
+     *
+     * @return array<mixed>
+     */
+    private function request(string $method, string $endpoint, array $params): array
+    {
+        $path = '/' . ltrim($endpoint, '/');
+        if (preg_match('#^/v\d+(_[a-z]+)?/#', $path) !== 1) {
+            $path = '/v1' . $path;
         }
 
-        $options = [];
-        if ($authenticate) {
-            $options['headers'] = [
-                'Authorization' => 'Bearer ' . $this->config->getBearer(),
-            ];
-        }
-        $options['json'] = $json;
-
-        $response = $this->client->request($method, $uri, $options);
-
-        if ($response->getStatusCode() == '200') {
-            $result = json_decode($response->getBody(), true, 512, JSON_THROW_ON_ERROR);
-        } else {
-            throw new Exception('ERROR ' . $response->getStatusCode() . ': ' . $response->getReasonPhrase());
-        }
-
-        return $result;
+        return $this->http->send($method, '/api' . $path, $params, $this->token);
     }
-
-    /**
-     * Get method.
-     *
-     * @param string $endpoint
-     * @param array $params
-     * @param bool $authenticate
-     *    Use OAuth. Defaults to true, mostly for BC.
-     *
-     * @return mixed
-     * @throws GuzzleException|Exception
-     */
-    public function get(string $endpoint, array $params = [], bool $authenticate = true): mixed
-    {
-        return $this->getResponse($endpoint, 'GET', $params, $authenticate);
-    }
-
-    /**
-     * Get method, without authentication.
-     *
-     * Simplify public requests
-     *
-     * @param string $endpoint
-     * @param array $params
-     *
-     * @return mixed
-     * @throws GuzzleException|Exception
-     */
-    public function getPublicData(string $endpoint, array $params = []): mixed
-    {
-        return $this->getResponse($endpoint, 'GET', $params, false);
-    }
-
-    /**
-     * Post method.
-     *
-     * @return mixed
-     * @throws GuzzleException|Exception
-     */
-    public function post(string $endpoint, array $params = []): mixed
-    {
-        return $this->getResponse($endpoint, 'POST', $params);
-    }
-
-    /**
-     * PUT method.
-     *
-     * @return mixed
-     * @throws Exception
-     */
-    public function put(string $endpoint, array $params = []): never
-    {
-        throw new Exception('PUT method is not implemented yet.');
-    }
-
-    /**
-     * PATCH method.
-     *
-     *
-     * @return mixed
-     * @throws Exception
-     */
-    public function patch(string $endpoint, array $params = []): never
-    {
-        throw new Exception('PATCH method is not implemented yet.');
-    }
-
-    /**
-     * DELETE method.
-     *
-     *
-     * @return mixed
-     * @throws Exception
-     */
-    public function delete(string $endpoint, array $params = []): never
-    {
-        throw new Exception('DELETE method is not implemented yet.');
-    }
-
-    /**
-     * Stream "method".
-     *
-     *
-     * @return mixed
-     * @throws Exception
-     */
-    public function stream(string $endpoint, array $params = []): never
-    {
-        // @todo stream is not a regular http method
-        //   so it should be handled differently
-        // https://docs.joinmastodon.org/methods/streaming/
-        throw new Exception('Stream operation is not implemented yet.');
-    }
-
 }

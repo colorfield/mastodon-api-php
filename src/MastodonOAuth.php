@@ -1,152 +1,187 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Colorfield\Mastodon;
 
-use Exception;
-use GuzzleHttp\Client;
+use Colorfield\Mastodon\Exception\MastodonException;
+use Colorfield\Mastodon\Exception\UnexpectedResponseException;
+use Colorfield\Mastodon\Http\HttpClient;
+use Colorfield\Mastodon\OAuth\AccessToken;
+use Colorfield\Mastodon\OAuth\AuthorizationRequest;
+use Colorfield\Mastodon\OAuth\ClientCredentials;
 use GuzzleHttp\ClientInterface;
-use GuzzleHttp\Exception\GuzzleException;
 
 /**
- * Class MastodonOAuth.
+ * OAuth 2 authorization code flow, with PKCE.
  *
  * Usage: see README.md
+ *
+ * @see https://docs.joinmastodon.org/methods/oauth/
  */
-class MastodonOAuth
+final readonly class MastodonOAuth
 {
-    public ConfigurationVO $config;
-
-    private readonly ClientInterface $client;
+    private HttpClient $http;
 
     /**
-     * Creates the OAuth object from the configuration.
+     * @param ClientInterface|null $client Guzzle client, to customize timeouts, proxy, middlewares, ...
      */
     public function __construct(
-        $client_name = ConfigurationVO::DEFAULT_NAME,
-        $mastodon_instance = ConfigurationVO::DEFAULT_INSTANCE
+        private Configuration $config,
+        ?ClientInterface $client = null,
     ) {
-        $this->config = new ConfigurationVO($client_name, $mastodon_instance);
-        $this->client = new Client();
+        $this->http = new HttpClient($config->baseUrl, $client);
     }
 
     /**
-     * Get response from the endpoint.
+     * Registers the application on the instance.
      *
+     * Each call creates a new application: store the credentials and reuse them.
      *
-     * @return mixed
-     * @throws GuzzleException|Exception
+     * @throws MastodonException
      */
-    private function getResponse(string $endpoint, array $json): mixed
+    public function registerApplication(): ClientCredentials
     {
-        // endpoint
-        $uri = $this->config->getBaseUrl() . $endpoint;
-        $response = $this->client->post(
-            $uri,
-            [
-                'json' => $json,
-            ]
-        );
-        // @todo $request->getHeader('content-type')
-        if ($response->getStatusCode() === 200) {
-            $result = json_decode((string) $response->getBody(), true, 512, JSON_THROW_ON_ERROR);
-        } else {
-            throw new Exception('ERROR ' . $response->getStatusCode() . ' : ' . $response->getReasonPhrase());
+        $params = [
+            'client_name' => $this->config->clientName,
+            'redirect_uris' => $this->config->redirectUri,
+            'scopes' => $this->scope(),
+        ];
+        if ($this->config->website !== null) {
+            $params['website'] = $this->config->website;
         }
-        return $result;
-    }
 
-    /**
-     * Register the Mastodon application.
-     *
-     * Appends client_id and client_secret to the configuration value object.
-     *
-     * @return void
-     * @throws GuzzleException|Exception
-     */
-    public function registerApplication(): void
-    {
-        $options = $this->config->getAppConfiguration();
-        $credentials = $this->getResponse(
-            '/api/' . ConfigurationVO::API_VERSION . '/apps',
-            $options
-        );
-        if (isset($credentials['client_id'])
-            && isset($credentials['client_secret'])
-        ) {
-            $this->config->setClientId($credentials['client_id']);
-            $this->config->setClientSecret($credentials['client_secret']);
-        } else {
-            throw new Exception('ERROR: no credentials in API response');
-        }
-    }
+        $data = $this->http->send('POST', '/api/v1/apps', $params);
 
-    /**
-     * Returns the authorization URL that will provide the authorization code"
-     * after manual approval.
-     *
-     * @return string
-     * @throws GuzzleException|Exception
-     */
-    public function getAuthorizationUrl(): string
-    {
-        if (!$this->config->hasCredentials()) {
-            $this->registerApplication();
-        }
-        return "https://{$this->config->getMastodonInstance()}/oauth/authorize/?".http_build_query(
-            [
-                'response_type'    => 'code',
-                // @todo review usage of singular / plural in redirect_uri
-                //   singular seems to be required here.
-                'redirect_uri'     => $this->config->getRedirectUris(),
-                'scope'            => $this->config->getScopes(),
-                'client_id'        => $this->config->getClientId(),
-            ]
+        return new ClientCredentials(
+            self::requireString($data, 'client_id'),
+            self::requireString($data, 'client_secret'),
         );
     }
 
     /**
-     * Gets the access token.
+     * Prepares the authorization by the user. Does not send any request.
      *
-     * As a side effect, stores it into the Configuration as bearer.
-     *
-     * @return string
-     * @throws GuzzleException|Exception
+     * @param array<string, string> $options Other parameters, like 'force_login' or 'lang'.
      */
-    public function getAccessToken(): string
-    {
-        $options = $this->config->getAccessTokenConfiguration();
-        // @todo fix workaround for plural / singular.
-        $options['redirect_uri'] = $options['redirect_uris'];
-        $token = $this->getResponse('/oauth/token', $options);
-        if (isset($token['access_token'])) {
-            $this->config->setBearer($token['access_token']);
-        } else {
-            throw new Exception('ERROR: no access token in API response');
-        }
-        return $token['access_token'];
+    public function createAuthorizationRequest(
+        ClientCredentials $credentials,
+        array $options = [],
+    ): AuthorizationRequest {
+        $state = self::randomString();
+        $codeVerifier = self::randomString();
+
+        $query = [
+            'response_type' => 'code',
+            'client_id' => $credentials->clientId,
+            'redirect_uri' => $this->config->redirectUri,
+            'scope' => $this->scope(),
+            'state' => $state,
+            'code_challenge' => self::base64Url(hash('sha256', $codeVerifier, true)),
+            'code_challenge_method' => 'S256',
+        ] + $options;
+
+        return new AuthorizationRequest(
+            $this->config->baseUrl . '/oauth/authorize?' . http_build_query($query),
+            $state,
+            $codeVerifier,
+        );
     }
 
     /**
-     * Authenticates a user.
+     * Exchanges the authorization code for the token of the user.
      *
+     * @param string $code The 'code' received in the callback, or copied by the user.
+     * @param string $codeVerifier The one of the AuthorizationRequest.
      *
-     * @return array
-     * @throws GuzzleException|Exception
+     * @throws MastodonException
      */
-    public function authenticateUser(string $email, string $password): array
-    {
-        if (empty($this->config->getBearer())) {
-            $this->getAccessToken();
-        }
-        // @todo validate email address and password
-        $options = $this->config->getUserAuthenticationConfiguration(
-            $email,
-            $password
-        );
-        // @todo test, returns the bearer if success
-        $token = $this->getResponse('/oauth/token', $options);
-        $this->config->setBearer($token['access_token']);
-        return $token;
+    public function fetchAccessToken(
+        ClientCredentials $credentials,
+        #[\SensitiveParameter]
+        string $code,
+        #[\SensitiveParameter]
+        string $codeVerifier,
+    ): AccessToken {
+        return $this->requestToken('authorization_code', $credentials, [
+            'code' => $code,
+            'code_verifier' => $codeVerifier,
+        ]);
     }
 
+    /**
+     * Gets a token for the application itself, not linked to a user.
+     *
+     * @throws MastodonException
+     */
+    public function fetchAppToken(ClientCredentials $credentials): AccessToken
+    {
+        return $this->requestToken('client_credentials', $credentials, ['scope' => $this->scope()]);
+    }
+
+    /**
+     * Makes a token unusable, typically on logout.
+     *
+     * @throws MastodonException
+     */
+    public function revokeToken(ClientCredentials $credentials, AccessToken $token): void
+    {
+        $this->http->send('POST', '/oauth/revoke', [
+            'client_id' => $credentials->clientId,
+            'client_secret' => $credentials->clientSecret,
+            'token' => $token->value,
+        ]);
+    }
+
+    /**
+     * @param array<string, string> $params
+     */
+    private function requestToken(
+        string $grantType,
+        ClientCredentials $credentials,
+        #[\SensitiveParameter]
+        array $params,
+    ): AccessToken {
+        $data = $this->http->send('POST', '/oauth/token', [
+            'grant_type' => $grantType,
+            'client_id' => $credentials->clientId,
+            'client_secret' => $credentials->clientSecret,
+            'redirect_uri' => $this->config->redirectUri,
+        ] + $params);
+
+        $scope = $data['scope'] ?? null;
+
+        return new AccessToken(
+            self::requireString($data, 'access_token'),
+            is_string($scope) && $scope !== '' ? explode(' ', $scope) : [],
+        );
+    }
+
+    private function scope(): string
+    {
+        return implode(' ', $this->config->scopes);
+    }
+
+    /**
+     * @param array<mixed> $data
+     */
+    private static function requireString(#[\SensitiveParameter] array $data, string $key): string
+    {
+        $value = $data[$key] ?? null;
+        if (!is_string($value) || trim($value) === '') {
+            throw new UnexpectedResponseException(sprintf('The response does not contain a valid "%s".', $key));
+        }
+
+        return $value;
+    }
+
+    private static function randomString(): string
+    {
+        return self::base64Url(random_bytes(32));
+    }
+
+    private static function base64Url(string $bytes): string
+    {
+        return rtrim(strtr(base64_encode($bytes), '+/', '-_'), '=');
+    }
 }

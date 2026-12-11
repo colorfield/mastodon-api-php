@@ -1,0 +1,255 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Colorfield\Mastodon\Tests\Unit;
+
+use Colorfield\Mastodon\Configuration;
+use Colorfield\Mastodon\Exception\ApiException;
+use Colorfield\Mastodon\Exception\UnexpectedResponseException;
+use Colorfield\Mastodon\MastodonOAuth;
+use Colorfield\Mastodon\OAuth\AccessToken;
+use Colorfield\Mastodon\OAuth\ClientCredentials;
+use Colorfield\Mastodon\Tests\Support\FakeMastodon;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
+
+final class MastodonOAuthTest extends TestCase
+{
+    private const TOKEN_RESPONSE = [
+        'access_token' => 'user-token',
+        'token_type' => 'Bearer',
+        'scope' => 'read:accounts push',
+        'created_at' => 1573979017,
+    ];
+
+    private FakeMastodon $mastodon;
+
+    private ClientCredentials $credentials;
+
+    protected function setUp(): void
+    {
+        $this->mastodon = new FakeMastodon();
+        $this->credentials = new ClientCredentials('client-id', 'client-secret');
+    }
+
+    public function testRegisterApplicationReturnsTheCredentials(): void
+    {
+        $this->mastodon->willReturnJson([
+            'id' => '563419',
+            'name' => 'MyApp',
+            'website' => 'https://myapp.example',
+            'scopes' => ['read:accounts', 'push'],
+            'redirect_uris' => ['https://myapp.example/callback'],
+            'client_id' => 'new-id',
+            'client_secret' => 'new-secret',
+            'client_secret_expires_at' => 0,
+        ]);
+
+        $credentials = $this->oAuth()->registerApplication();
+
+        self::assertSame('new-id', $credentials->clientId);
+        self::assertSame('new-secret', $credentials->clientSecret);
+        self::assertSame('POST', $this->mastodon->lastRequest()->getMethod());
+        self::assertSame('https://mastodon.social/api/v1/apps', (string) $this->mastodon->lastRequest()->getUri());
+        self::assertSame(
+            [
+                'client_name' => 'MyApp',
+                'redirect_uris' => 'https://myapp.example/callback',
+                'scopes' => 'read:accounts push',
+                'website' => 'https://myapp.example',
+            ],
+            $this->mastodon->lastJsonBody(),
+        );
+    }
+
+    public function testRegisterApplicationOmitsAMissingWebsite(): void
+    {
+        $this->mastodon->willReturnJson(['client_id' => 'new-id', 'client_secret' => 'new-secret']);
+
+        (new MastodonOAuth(new Configuration('MyApp', 'mastodon.social'), $this->mastodon->client))
+            ->registerApplication();
+
+        self::assertArrayNotHasKey('website', $this->mastodon->lastJsonBody());
+    }
+
+    public function testRegisterApplicationReportsMissingCredentials(): void
+    {
+        $this->mastodon->willReturnJson(['client_id' => 'new-id']);
+
+        $this->expectException(UnexpectedResponseException::class);
+
+        $this->oAuth()->registerApplication();
+    }
+
+    public function testAuthorizationRequestTargetsTheInstance(): void
+    {
+        $request = $this->oAuth()->createAuthorizationRequest($this->credentials);
+
+        self::assertStringStartsWith('https://mastodon.social/oauth/authorize?', $request->url);
+        $query = self::queryOf($request->url);
+        self::assertSame('code', $query['response_type']);
+        self::assertSame('client-id', $query['client_id']);
+        self::assertSame('https://myapp.example/callback', $query['redirect_uri']);
+        self::assertSame('read:accounts push', $query['scope']);
+        self::assertSame($request->state, $query['state']);
+        self::assertStringNotContainsString('client-secret', $request->url);
+        self::assertSame(0, $this->mastodon->requestCount());
+    }
+
+    public function testAuthorizationRequestUsesPkce(): void
+    {
+        $request = $this->oAuth()->createAuthorizationRequest($this->credentials);
+
+        // RFC 7636: 43 to 128 unreserved characters, challenge = base64url(sha256(verifier)).
+        self::assertMatchesRegularExpression('/^[A-Za-z0-9._~-]{43,128}$/', $request->codeVerifier);
+        $query = self::queryOf($request->url);
+        self::assertSame('S256', $query['code_challenge_method']);
+        self::assertSame(
+            rtrim(strtr(base64_encode(hash('sha256', $request->codeVerifier, true)), '+/', '-_'), '='),
+            $query['code_challenge'],
+        );
+        self::assertStringNotContainsString($request->codeVerifier, $request->url);
+    }
+
+    public function testEachAuthorizationRequestIsUnique(): void
+    {
+        $first = $this->oAuth()->createAuthorizationRequest($this->credentials);
+        $second = $this->oAuth()->createAuthorizationRequest($this->credentials);
+
+        self::assertNotSame($first->state, $second->state);
+        self::assertNotSame($first->codeVerifier, $second->codeVerifier);
+    }
+
+    public function testAuthorizationRequestAcceptsMastodonOptions(): void
+    {
+        $request = $this->oAuth()->createAuthorizationRequest(
+            $this->credentials,
+            ['force_login' => 'true', 'lang' => 'fr', 'state' => 'predictable'],
+        );
+
+        $query = self::queryOf($request->url);
+        self::assertSame('true', $query['force_login']);
+        self::assertSame('fr', $query['lang']);
+        self::assertSame($request->state, $query['state']);
+        self::assertNotSame('predictable', $request->state);
+    }
+
+    public function testFetchAccessTokenExchangesTheCode(): void
+    {
+        $this->mastodon->willReturnJson(self::TOKEN_RESPONSE);
+
+        $token = $this->oAuth()->fetchAccessToken($this->credentials, 'the-code', 'the-verifier');
+
+        self::assertSame('user-token', $token->value);
+        self::assertSame(['read:accounts', 'push'], $token->scopes);
+        self::assertSame('https://mastodon.social/oauth/token', (string) $this->mastodon->lastRequest()->getUri());
+        self::assertSame(
+            [
+                'grant_type' => 'authorization_code',
+                'client_id' => 'client-id',
+                'client_secret' => 'client-secret',
+                'redirect_uri' => 'https://myapp.example/callback',
+                'code' => 'the-code',
+                'code_verifier' => 'the-verifier',
+            ],
+            $this->mastodon->lastJsonBody(),
+        );
+    }
+
+    public function testFetchAccessTokenExposesARefusal(): void
+    {
+        $this->mastodon->willReturnJson(
+            ['error' => 'invalid_grant', 'error_description' => 'The provided authorization grant is invalid'],
+            400,
+        );
+
+        try {
+            $this->oAuth()->fetchAccessToken($this->credentials, 'expired', 'the-verifier');
+            self::fail('An ApiException was expected.');
+        } catch (ApiException $e) {
+            self::assertSame(400, $e->statusCode);
+            self::assertSame('invalid_grant', $e->payload['error']);
+            self::assertStringContainsString('The provided authorization grant is invalid', $e->getMessage());
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $response
+     */
+    #[DataProvider('responsesWithoutToken')]
+    public function testFetchAccessTokenReportsAMissingToken(array $response): void
+    {
+        $this->mastodon->willReturnJson($response);
+
+        $this->expectException(UnexpectedResponseException::class);
+
+        $this->oAuth()->fetchAccessToken($this->credentials, 'the-code', 'the-verifier');
+    }
+
+    /**
+     * @return iterable<string, array{array<string, mixed>}>
+     */
+    public static function responsesWithoutToken(): iterable
+    {
+        yield 'missing' => [['token_type' => 'Bearer']];
+        yield 'empty' => [['access_token' => '']];
+        yield 'not a string' => [['access_token' => ['nested']]];
+    }
+
+    public function testFetchAppTokenUsesTheClientCredentialsGrant(): void
+    {
+        $this->mastodon->willReturnJson(['access_token' => 'app-token'] + self::TOKEN_RESPONSE);
+
+        $token = $this->oAuth()->fetchAppToken($this->credentials);
+
+        self::assertSame('app-token', $token->value);
+        self::assertSame(
+            [
+                'grant_type' => 'client_credentials',
+                'client_id' => 'client-id',
+                'client_secret' => 'client-secret',
+                'redirect_uri' => 'https://myapp.example/callback',
+                'scope' => 'read:accounts push',
+            ],
+            $this->mastodon->lastJsonBody(),
+        );
+    }
+
+    public function testRevokeTokenSendsTheTokenToTheInstance(): void
+    {
+        $this->mastodon->willReturnJson([]);
+
+        $this->oAuth()->revokeToken($this->credentials, new AccessToken('user-token'));
+
+        self::assertSame('https://mastodon.social/oauth/revoke', (string) $this->mastodon->lastRequest()->getUri());
+        self::assertSame(
+            ['client_id' => 'client-id', 'client_secret' => 'client-secret', 'token' => 'user-token'],
+            $this->mastodon->lastJsonBody(),
+        );
+    }
+
+    private function oAuth(): MastodonOAuth
+    {
+        return new MastodonOAuth(
+            new Configuration(
+                'MyApp',
+                'mastodon.social',
+                scopes: ['read:accounts', 'push'],
+                redirectUri: 'https://myapp.example/callback',
+                website: 'https://myapp.example',
+            ),
+            $this->mastodon->client,
+        );
+    }
+
+    /**
+     * @return array<mixed>
+     */
+    private static function queryOf(string $url): array
+    {
+        parse_str((string) parse_url($url, PHP_URL_QUERY), $query);
+
+        return $query;
+    }
+}
