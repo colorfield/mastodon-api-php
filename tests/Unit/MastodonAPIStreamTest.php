@@ -13,6 +13,7 @@ use Colorfield\Mastodon\StreamEvent;
 use Colorfield\Mastodon\Tests\Support\FakeMastodon;
 use GuzzleHttp\Psr7\FnStream;
 use GuzzleHttp\Psr7\Utils;
+use LogicException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -178,6 +179,33 @@ final class MastodonAPIStreamTest extends TestCase
         $this->expectException(TransportException::class);
 
         iterator_to_array($events);
+    }
+
+    /**
+     * With PHP 8.2, a read that asks for more than what was received waits for the next packet, even if an
+     * event is already there.
+     */
+    public function testAReceivedEventDoesNotWaitForTheNextOne(): void
+    {
+        $this->instanceStreamsFrom('wss://streaming.mastodon.social');
+        $received = "event: delete\ndata: 1\n\n";
+        $this->mastodon->willReturnEvents(FnStream::decorate(Utils::streamFor(''), [
+            'eof' => static fn (): bool => false,
+            'getMetadata' => static function (?string $key = null) use (&$received): mixed {
+                return $key === 'unread_bytes' ? strlen($received) : null;
+            },
+            'read' => static function (int $length) use (&$received): string {
+                if ($length > strlen($received)) {
+                    throw new LogicException('This read would wait for the next packet.');
+                }
+                $chunk = substr($received, 0, $length);
+                $received = substr($received, $length);
+
+                return $chunk;
+            },
+        ]));
+
+        self::assertEquals(new StreamEvent('delete', '1'), $this->api->stream('/streaming/user')->current());
     }
 
     private function instanceStreamsFrom(string $url): void

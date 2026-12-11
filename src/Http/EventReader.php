@@ -17,8 +17,6 @@ use RuntimeException;
  */
 final class EventReader
 {
-    private const CHUNK_SIZE = 8192;
-
     /**
      * @return Generator<int, StreamEvent> Ends when the instance closes the connection.
      *
@@ -59,7 +57,10 @@ final class EventReader
         $buffer = '';
         while (!$body->eof()) {
             try {
-                $chunk = $body->read(self::CHUNK_SIZE);
+                // PHP 8.2 waits for more data when asked for more than it has, so only ask for what was received.
+                // If there is nothing, one byte is enough to wait for the next packet, and to receive it whole.
+                $received = $body->getMetadata('unread_bytes');
+                $chunk = $body->read(is_int($received) && $received > 0 ? $received : 1);
             } catch (RuntimeException $e) {
                 throw new TransportException('The stream was interrupted: ' . $e->getMessage(), previous: $e);
             }
